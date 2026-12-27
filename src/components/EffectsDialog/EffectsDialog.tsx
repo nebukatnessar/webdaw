@@ -3,6 +3,7 @@ import type { EffectsTarget } from '../../types/daw';
 import styles from './EffectsDialog.module.css';
 import CompressorControls from './CompressorControls';
 import GateControls from './GateControls';
+import NamControls from './NamControls';
 import EQControls from './EQControls';
 import ReverbControls from './ReverbControls';
 import DelayControls from './DelayControls';
@@ -18,12 +19,12 @@ interface EffectsDialogProps {
   onSizeChange: (width: number, height: number) => void;
 }
 
-const EFFECTS_LIST = ['Gate', 'Equalizer', 'Compressor', 'Delay', 'Reverb'];
+const EFFECTS_LIST = ['Gate', 'NAM', 'Equalizer', 'Compressor', 'Delay', 'Reverb'];
 
 const MIN_WIDTH = 400;
 const MIN_HEIGHT = 300;
 
-type EffectType = 'Gate' | 'Equalizer' | 'Compressor' | 'Delay' | 'Reverb';
+type EffectType = 'Gate' | 'NAM' | 'Equalizer' | 'Compressor' | 'Delay' | 'Reverb';
 
 export default function EffectsDialog({
   trackId,
@@ -143,6 +144,7 @@ export default function EffectsDialog({
         <div className={styles.rightPane}>
           {selectedEffect === 'Compressor' && <CompressorControls target={resolvedTarget} />}
           {selectedEffect === 'Gate' && <GateControls target={resolvedTarget} />}
+          {selectedEffect === 'NAM' && <NamControls target={resolvedTarget} />}
           {selectedEffect === 'Equalizer' && <EQControls target={resolvedTarget} />}
           {selectedEffect === 'Delay' && <DelayControls target={resolvedTarget} />}
           {selectedEffect === 'Reverb' && <ReverbControls target={resolvedTarget} />}

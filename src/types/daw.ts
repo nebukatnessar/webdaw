@@ -84,11 +84,26 @@ export interface DelaySettings {
 }
 
 
+export interface NamSettings {
+  enabled: boolean;
+  modelId?: string;
+  modelName?: string;
+  inputGainDb: number;  // dB (-24 to +24)
+  outputGainDb: number; // dB (-24 to +24)
+  normalize: boolean;   // Level model output to -18 dB when metadata allows
+  irEnabled: boolean;   // Enable optional cabinet impulse response
+  irId?: string;
+  irName?: string;
+  irMix: number;        // Wet/dry mix (0 to 1, default 1 for full cabinet)
+}
+
+
 // Master-chain insert effect settings, mirroring the per-track effect
 // settings on Track. Each effect is optional; an unset (or disabled)
 // effect is excluded from the master insert chain.
 export interface MasterEffects {
   gate?: GateSettings;
+  nam?: NamSettings;
   eq?: EQSettings;
   compressor?: CompressorSettings;
   delay?: DelaySettings;
@@ -212,6 +227,7 @@ export interface Track {
   clips: Clip[];
   compressor?: CompressorSettings;
   gate?: GateSettings;
+  nam?: NamSettings;
   eq?: EQSettings;
   reverb?: ReverbSettings;
   delay?: DelaySettings;

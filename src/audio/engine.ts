@@ -32,6 +32,11 @@ import {
   cleanupDelayNode,
   getDefaultDelaySettings,
 } from './delay';
+import {
+  getOrCreateNamNode,
+  cleanupNamNode,
+  getDefaultNamSettings,
+} from './nam';
 import { scheduleClipGainEnvelope } from './clip';
 import { scheduleMidiPlayback, stopAllMidiVoices } from './midiSynth';
 import { useMidiStore } from '../store/midiStore';
@@ -117,6 +122,12 @@ export function applyMasterEffects(masterEffects: MasterEffects): void {
     const gate = getOrCreateGateNode(ctx, MASTER_FX_NODE_KEY, masterEffects.gate);
     currentNode.connect(gate.input);
     currentNode = gate.output;
+  }
+
+  if (masterEffects.nam?.enabled) {
+    const nam = getOrCreateNamNode(ctx, MASTER_FX_NODE_KEY, masterEffects.nam);
+    currentNode.connect(nam.input);
+    currentNode = nam.output;
   }
 
   if (masterEffects.eq?.enabled) {
@@ -226,9 +237,10 @@ export function updateLiveTrackParams(tracks: Track[]): void {
       trackNodes.delete(id);
       trackAnalysers.get(id)?.disconnect();
       trackAnalysers.delete(id);
-      // Clean up compressor, gate, EQ, delay, and reverb nodes for removed tracks
+      // Clean up compressor, gate, NAM, EQ, delay, and reverb nodes for removed tracks
       cleanupCompressorNode(id);
       cleanupGateNode(id);
+      cleanupNamNode(id);
       cleanupEQNode(id);
       cleanupDelayNode(id);
       cleanupReverbNode(id);
@@ -239,6 +251,7 @@ export function updateLiveTrackParams(tracks: Track[]): void {
   for (const track of tracks) {
     const compressorSettings = track.compressor || getDefaultCompressorSettings();
     const gateSettings = track.gate || getDefaultGateSettings();
+    const namSettings = track.nam || getDefaultNamSettings();
     const eqSettings = track.eq || getDefaultEQSettings();
     const delaySettings = track.delay || getDefaultDelaySettings();
     const reverbSettings = track.reverb || getDefaultReverbSettings();
@@ -250,8 +263,8 @@ export function updateLiveTrackParams(tracks: Track[]): void {
     // Disconnect existing connections to rebuild the effect chain
     gainNode.disconnect();
 
-    // Build the effect chain: gain -> gate -> eq -> compressor -> delay -> reverb -> panner
-    // Standard signal processing order: dynamics -> EQ -> time-based effects
+    // Build the effect chain: gain -> gate -> nam -> eq -> compressor -> delay -> reverb -> panner
+    // Standard signal processing order: dynamics/amp -> EQ -> time-based effects
     let currentNode: AudioNode = gainNode;
 
     // Add gate if enabled
@@ -259,6 +272,13 @@ export function updateLiveTrackParams(tracks: Track[]): void {
       const gate = getOrCreateGateNode(ctx, track.id, gateSettings);
       currentNode.connect(gate.input);
       currentNode = gate.output;
+    }
+
+    // Add NAM amp modeler if enabled
+    if (namSettings.enabled) {
+      const nam = getOrCreateNamNode(ctx, track.id, namSettings);
+      currentNode.connect(nam.input);
+      currentNode = nam.output;
     }
 
     // Add EQ if enabled

@@ -1,8 +1,9 @@
 import { getBuffer } from './engine';
 import { encodeWav } from './wav';
-import type { CompressorSettings, GateSettings, Track, Project } from '../types/daw';
+import type { CompressorSettings, GateSettings, NamSettings, Track, Project } from '../types/daw';
 import { createAndConfigureCompressor, getDefaultCompressorSettings } from './compressor';
 import { createAndConfigureGate, getDefaultGateSettings } from './gate';
+import { createAndConfigureNam, getDefaultNamSettings } from './nam';
 import { getAudibleClips } from './takes';
 import { renderMidiToOfflineContext } from './midiSynth';
 import { useMidiStore } from '../store/midiStore';
@@ -31,6 +32,14 @@ async function createExportGate(
 ): Promise<Awaited<ReturnType<typeof createAndConfigureGate>> | null> {
   if (!settings.enabled) return null;
   return createAndConfigureGate(ctx, settings);
+}
+
+async function createExportNam(
+  ctx: OfflineAudioContext,
+  settings: NamSettings,
+): Promise<Awaited<ReturnType<typeof createAndConfigureNam>> | null> {
+  if (!settings.enabled || !settings.modelId) return null;
+  return createAndConfigureNam(ctx, settings);
 }
 
 export async function exportTrackAsWAV(
@@ -63,6 +72,10 @@ export async function exportTrackAsWAV(
   // Create gate if enabled
   const gateSettings = track.gate || getDefaultGateSettings();
   const gate = await createExportGate(offlineCtx, gateSettings);
+
+  // Create NAM amp modeler if enabled
+  const namSettings = track.nam || getDefaultNamSettings();
+  const nam = await createExportNam(offlineCtx, namSettings);
   
   // Create compressor if enabled
   const compressorSettings = track.compressor || getDefaultCompressorSettings();
@@ -81,7 +94,7 @@ export async function exportTrackAsWAV(
     const panner = offlineCtx.createStereoPanner();
     panner.pan.value = track.pan;
     
-    // Connect: source -> panner -> gate (if enabled) -> compressor (if enabled) -> gain -> destination
+    // Connect: source -> panner -> gate (if enabled) -> nam (if enabled) -> compressor (if enabled) -> gain -> destination
     source.connect(panner);
     
     let currentNode: AudioNode = panner;
@@ -89,6 +102,11 @@ export async function exportTrackAsWAV(
     if (gate) {
       currentNode.connect(gate.input);
       currentNode = gate.output;
+    }
+
+    if (nam) {
+      currentNode.connect(nam.input);
+      currentNode = nam.output;
     }
     
     if (compressor) {
@@ -162,17 +180,26 @@ export async function exportProjectAsWAV(
     // Create gate if enabled
     const gateSettings = track.gate || getDefaultGateSettings();
     const gate = await createExportGate(offlineCtx, gateSettings);
+
+    // Create NAM amp modeler if enabled
+    const namSettings = track.nam || getDefaultNamSettings();
+    const nam = await createExportNam(offlineCtx, namSettings);
     
     // Create compressor if enabled
     const compressorSettings = track.compressor || getDefaultCompressorSettings();
     const compressor = createExportCompressor(offlineCtx, compressorSettings);
     
-    // Connect: panner -> gate (if enabled) -> compressor (if enabled) -> trackGain -> masterGain
+    // Connect: panner -> gate (if enabled) -> nam (if enabled) -> compressor (if enabled) -> trackGain -> masterGain
     let currentNode: AudioNode = panner;
     
     if (gate) {
       currentNode.connect(gate.input);
       currentNode = gate.output;
+    }
+
+    if (nam) {
+      currentNode.connect(nam.input);
+      currentNode = nam.output;
     }
     
     if (compressor) {

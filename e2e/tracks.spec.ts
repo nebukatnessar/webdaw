@@ -69,7 +69,7 @@ test.describe('Transport and tracks', () => {
 
     await track1.getByRole('button', { name: 'FX' }).click();
     await expect(page.getByText('Effects - Track 1')).toBeVisible();
-    for (const effect of ['Gate', 'Equalizer', 'Compressor', 'Delay', 'Reverb']) {
+    for (const effect of ['Gate', 'NAM', 'Equalizer', 'Compressor', 'Delay', 'Reverb']) {
       await expect(page.locator('li', { hasText: effect })).toBeVisible();
     }
 

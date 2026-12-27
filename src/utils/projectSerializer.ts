@@ -12,6 +12,7 @@ import { getDefaultGateSettings } from '../audio/gate';
 import { getDefaultEQSettings } from '../audio/eq';
 import { getDefaultReverbSettings } from '../audio/reverb';
 import { getDefaultDelaySettings } from '../audio/delay';
+import { getDefaultNamSettings } from '../audio/nam';
 import { normalizeFadeType } from '../audio/clip';
 import type { ReverbRoomType } from '../types/daw';
 
@@ -117,6 +118,7 @@ export function createProjectFromState(
       showAllTakes: track.showAllTakes ?? false,
       compressor: track.compressor || getDefaultCompressorSettings(),
       gate: track.gate || getDefaultGateSettings(),
+      nam: track.nam || getDefaultNamSettings(),
       eq: track.eq || getDefaultEQSettings(),
       delay: track.delay || getDefaultDelaySettings(),
       reverb: track.reverb || getDefaultReverbSettings(),
@@ -173,6 +175,7 @@ export function convertToTracks(serializedTracks: SerializedTrack[]): Track[] {
     showAllTakes: track.showAllTakes ?? false,
     compressor: track.compressor || getDefaultCompressorSettings(),
     gate: track.gate || getDefaultGateSettings(),
+    nam: track.nam || getDefaultNamSettings(),
     eq: track.eq || getDefaultEQSettings(),
     delay: track.delay || getDefaultDelaySettings(),
     reverb: track.reverb ? { ...track.reverb, roomType: track.reverb.roomType as ReverbRoomType } : getDefaultReverbSettings(),
