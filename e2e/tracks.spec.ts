@@ -1,0 +1,92 @@
+import { test, expect } from '@playwright/test';
+
+test.describe('Transport and tracks', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+  });
+
+  test('updates BPM and grid division', async ({ page }) => {
+    const bpmInput = page.getByLabel('BPM');
+    await expect(bpmInput).toHaveValue('120');
+    await bpmInput.fill('140');
+    await expect(bpmInput).toHaveValue('140');
+
+    const gridSelect = page.getByLabel('Grid');
+    await expect(gridSelect).toHaveValue('1');
+    await gridSelect.selectOption('0.25');
+    await expect(gridSelect).toHaveValue('0.25');
+  });
+
+  test('toggles repeat and snap controls', async ({ page }) => {
+    const repeatBtn = page.getByRole('button', { name: 'Toggle repeat' });
+    const snapBtn = page.getByRole('button', { name: 'Toggle snap' });
+
+    await expect(repeatBtn).not.toHaveClass(/active/);
+    await repeatBtn.click();
+    await expect(repeatBtn).toHaveClass(/active/);
+
+    await expect(snapBtn).toHaveClass(/active/);
+    await snapBtn.click();
+    await expect(snapBtn).not.toHaveClass(/active/);
+  });
+
+  test('adds tracks, toggles arm/mute/solo, and enables record when armed', async ({ page }) => {
+    const addTrackBtn = page.getByRole('button', { name: '+ Track' });
+    const recordBtn = page.getByRole('button', { name: 'Record', exact: true });
+    const trackList = page.getByRole('listbox', { name: 'Track list' });
+
+    await expect(recordBtn).toBeDisabled();
+
+    await addTrackBtn.click();
+    await expect(trackList.getByText(/Drop audio files here/i)).toBeHidden();
+    const track1 = trackList.getByRole('option', { name: 'Track Track 1' });
+    await expect(track1).toBeVisible();
+
+    await addTrackBtn.click();
+    const track2 = trackList.getByRole('option', { name: 'Track Track 2' });
+    await expect(track2).toBeVisible();
+
+    // Selecting Track 1 and arming enables the Record button
+    await track1.click();
+    const armBtn = track1.getByRole('button', { name: 'Arm selected tracks for recording' });
+    await armBtn.click();
+    await expect(armBtn).toHaveClass(/armed/);
+    await expect(recordBtn).toBeEnabled();
+
+    // Mute and Solo toggle on the selected track
+    const muteBtn = track1.getByRole('button', { name: 'Mute selected tracks' });
+    await muteBtn.click();
+    await expect(muteBtn).toHaveClass(/toggled/);
+
+    const soloBtn = track1.getByRole('button', { name: 'Solo selected tracks' });
+    await soloBtn.click();
+    await expect(soloBtn).toHaveClass(/toggled/);
+  });
+
+  test('opens and closes track effects dialog', async ({ page }) => {
+    await page.getByRole('button', { name: '+ Track' }).click();
+    const track1 = page.getByRole('listbox', { name: 'Track list' }).getByRole('option', { name: 'Track Track 1' });
+
+    await track1.getByRole('button', { name: 'FX' }).click();
+    await expect(page.getByText('Effects - Track 1')).toBeVisible();
+    for (const effect of ['Gate', 'Equalizer', 'Compressor', 'Delay', 'Reverb']) {
+      await expect(page.locator('li', { hasText: effect })).toBeVisible();
+    }
+
+    await page.getByRole('button', { name: '✕' }).click();
+    await expect(page.getByText('Effects - Track 1')).toBeHidden();
+  });
+
+  test('removes a track via the track options menu', async ({ page }) => {
+    await page.getByRole('button', { name: '+ Track' }).click();
+    const trackList = page.getByRole('listbox', { name: 'Track list' });
+    const track1 = trackList.getByRole('option', { name: 'Track Track 1' });
+    await track1.click();
+
+    await track1.getByRole('button', { name: 'Track options for Track 1' }).click();
+    await page.getByRole('button', { name: 'Remove selected tracks' }).click();
+
+    await expect(track1).toBeHidden();
+    await expect(trackList.getByText(/Drop audio files here/i)).toBeVisible();
+  });
+});
