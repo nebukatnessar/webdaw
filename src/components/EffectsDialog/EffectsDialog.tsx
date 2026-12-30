@@ -106,20 +106,27 @@ export default function EffectsDialog({
     }
   };
 
-  // Compute display labels; append #N when multiple instances of the same type exist
-  const typeCounts = new Map<EffectType, number>();
-  for (const fx of effects) {
-    typeCounts.set(fx.type, (typeCounts.get(fx.type) ?? 0) + 1);
-  }
-  const seenCounts = new Map<EffectType, number>();
-  const getInstanceLabel = (fx: EffectInstance): string => {
-    const base = getEffectLabel(fx.type);
-    const total = typeCounts.get(fx.type) ?? 1;
-    if (total <= 1) return base;
-    const idx = (seenCounts.get(fx.type) ?? 0) + 1;
-    seenCounts.set(fx.type, idx);
-    return `${base} #${idx}`;
-  };
+  // Precompute display labels; append #N when multiple instances of the same type exist
+  const instanceLabels = useMemo(() => {
+    const typeCounts = new Map<EffectType, number>();
+    for (const fx of effects) {
+      typeCounts.set(fx.type, (typeCounts.get(fx.type) ?? 0) + 1);
+    }
+    const seenCounts = new Map<EffectType, number>();
+    const labels = new Map<string, string>();
+    for (const fx of effects) {
+      const base = getEffectLabel(fx.type);
+      const total = typeCounts.get(fx.type) ?? 1;
+      if (total <= 1) {
+        labels.set(fx.id, base);
+      } else {
+        const idx = (seenCounts.get(fx.type) ?? 0) + 1;
+        seenCounts.set(fx.type, idx);
+        labels.set(fx.id, `${base} #${idx}`);
+      }
+    }
+    return labels;
+  }, [effects]);
 
   // Handle dragging
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -236,7 +243,7 @@ export default function EffectsDialog({
           ) : (
             <ul className={styles.effectsList}>
               {effects.map((effect, index) => {
-                const label = getInstanceLabel(effect);
+                const label = instanceLabels.get(effect.id) ?? getEffectLabel(effect.type);
                 const isSelected = selectedEffect?.id === effect.id;
                 return (
                   <li

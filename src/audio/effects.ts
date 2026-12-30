@@ -57,15 +57,6 @@ export function createEffectInstance(type: EffectType): EffectInstance {
   }
 }
 
-export function cloneEffectsWithFreshIds(effects: EffectInstance[] | undefined): EffectInstance[] {
-  if (!effects || effects.length === 0) return [];
-  return effects.map((effect) => ({
-    ...effect,
-    id: generateEffectId(),
-    settings: { ...effect.settings },
-  })) as EffectInstance[];
-}
-
 export interface LegacyChannelEffects {
   gate?: GateSettings;
   nam?: NamSettings;

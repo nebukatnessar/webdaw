@@ -142,29 +142,33 @@ function connectEffectsChain(
 
   for (const effect of effects) {
     if (!effect.settings.enabled) continue;
-    let chain: { input: AudioNode; output: AudioNode };
-    switch (effect.type) {
-      case 'gate':
-        chain = getOrCreateGateNode(ctx, effect.id, effect.settings);
-        break;
-      case 'nam':
-        chain = getOrCreateNamNode(ctx, effect.id, effect.settings);
-        break;
-      case 'eq':
-        chain = getOrCreateEQNode(ctx, effect.id, effect.settings);
-        break;
-      case 'compressor':
-        chain = getOrCreateCompressorNode(ctx, effect.id, effect.settings);
-        break;
-      case 'delay':
-        chain = getOrCreateDelayNode(ctx, effect.id, effect.settings);
-        break;
-      case 'reverb':
-        chain = getOrCreateReverbNode(ctx, effect.id, effect.settings);
-        break;
+    try {
+      let chain: { input: AudioNode; output: AudioNode };
+      switch (effect.type) {
+        case 'gate':
+          chain = getOrCreateGateNode(ctx, effect.id, effect.settings);
+          break;
+        case 'nam':
+          chain = getOrCreateNamNode(ctx, effect.id, effect.settings);
+          break;
+        case 'eq':
+          chain = getOrCreateEQNode(ctx, effect.id, effect.settings);
+          break;
+        case 'compressor':
+          chain = getOrCreateCompressorNode(ctx, effect.id, effect.settings);
+          break;
+        case 'delay':
+          chain = getOrCreateDelayNode(ctx, effect.id, effect.settings);
+          break;
+        case 'reverb':
+          chain = getOrCreateReverbNode(ctx, effect.id, effect.settings);
+          break;
+      }
+      currentNode.connect(chain.input);
+      currentNode = chain.output;
+    } catch (err) {
+      console.warn(`[audio] Failed to attach ${effect.type} effect (${effect.id}), skipping:`, err);
     }
-    currentNode.connect(chain.input);
-    currentNode = chain.output;
   }
 
   return currentNode;

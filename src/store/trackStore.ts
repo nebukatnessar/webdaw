@@ -1310,26 +1310,32 @@ export const useTrackStore = create<TrackState>((set) => ({
   },
 
   reorderTrackEffects: (trackId, fromIndex, toIndex) => {
-    set((state) => ({
-      tracks: state.tracks.map((track) => {
-        if (track.id !== trackId) return track;
-        const effects = [...(track.effects ?? [])];
-        if (
-          fromIndex < 0 ||
-          toIndex < 0 ||
-          fromIndex >= effects.length ||
-          toIndex >= effects.length ||
-          fromIndex === toIndex
-        ) {
-          return track;
-        }
-        const [moved] = effects.splice(fromIndex, 1);
-        effects.splice(toIndex, 0, moved);
-        return { ...track, effects };
-      }),
-      undoStack: [...state.undoStack, state.tracks],
-      redoStack: [],
-    }));
+    set((state) => {
+      const targetTrack = state.tracks.find((t) => t.id === trackId);
+      const currentEffects = targetTrack?.effects ?? [];
+      if (
+        !targetTrack ||
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= currentEffects.length ||
+        toIndex >= currentEffects.length ||
+        fromIndex === toIndex
+      ) {
+        return state;
+      }
+
+      const reordered = [...currentEffects];
+      const [moved] = reordered.splice(fromIndex, 1);
+      reordered.splice(toIndex, 0, moved);
+
+      return {
+        tracks: state.tracks.map((track) =>
+          track.id === trackId ? { ...track, effects: reordered } : track
+        ),
+        undoStack: [...state.undoStack, state.tracks],
+        redoStack: [],
+      };
+    });
   },
 }));
 
