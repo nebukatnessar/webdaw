@@ -17,11 +17,12 @@ test.describe('NAM Player track effect', () => {
 
     const track1 = page.getByRole('listbox', { name: 'Track list' }).getByRole('option', { name: 'Track Track 1' });
     await track1.getByRole('button', { name: 'FX' }).click();
-    await page.locator('li', { hasText: 'NAM' }).click();
+    await page.getByRole('button', { name: '+ Add' }).click();
+    await page.getByRole('menu', { name: 'Available effects' }).getByRole('menuitem', { name: 'NAM' }).click();
 
     await expect(page.getByRole('heading', { name: 'NAM Player' })).toBeVisible();
     const enabledToggle = page.getByLabel('Enabled');
-    await expect(enabledToggle).not.toBeChecked();
+    await expect(enabledToggle).toBeChecked();
 
     await expect(page.getByLabel('Loaded NAM model')).toHaveText('No model loaded');
     await expect(page.getByLabel('Loaded cabinet IR')).toHaveText('No IR loaded');
@@ -62,7 +63,8 @@ test.describe('NAM Player track effect', () => {
     await expect(irMix).toHaveValue('0.75');
 
     // Settings persist when switching between effect tabs
-    await page.locator('li', { hasText: 'Gate' }).click();
+    await page.getByRole('button', { name: '+ Add' }).click();
+    await page.getByRole('menu', { name: 'Available effects' }).getByRole('menuitem', { name: 'Gate' }).click();
     await page.locator('li', { hasText: 'NAM' }).click();
     await expect(inputGain).toHaveValue('6');
     await expect(outputGain).toHaveValue('-3');

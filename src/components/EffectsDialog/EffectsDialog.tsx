@@ -1,5 +1,8 @@
-import { useState, useRef, useEffect } from 'react';
-import type { EffectsTarget } from '../../types/daw';
+import { useState, useRef, useEffect, useMemo } from 'react';
+import type { EffectsTarget, EffectInstance, EffectType } from '../../types/daw';
+import { AVAILABLE_EFFECTS, getEffectLabel } from '../../audio/effects';
+import { useTrackStore } from '../../store/trackStore';
+import { useTransportStore } from '../../store/transportStore';
 import styles from './EffectsDialog.module.css';
 import CompressorControls from './CompressorControls';
 import GateControls from './GateControls';
@@ -19,12 +22,8 @@ interface EffectsDialogProps {
   onSizeChange: (width: number, height: number) => void;
 }
 
-const EFFECTS_LIST = ['Gate', 'NAM', 'Equalizer', 'Compressor', 'Delay', 'Reverb'];
-
-const MIN_WIDTH = 400;
+const MIN_WIDTH = 440;
 const MIN_HEIGHT = 300;
-
-type EffectType = 'Gate' | 'NAM' | 'Equalizer' | 'Compressor' | 'Delay' | 'Reverb';
 
 export default function EffectsDialog({
   trackId,
@@ -41,11 +40,86 @@ export default function EffectsDialog({
   const [isResizing, setIsResizing] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const [resizeStart, setResizeStart] = useState({ width: 0, height: 0, x: 0, y: 0 });
-  const [selectedEffect, setSelectedEffect] = useState<EffectType | null>('Compressor');
+  const [isAddMenuOpen, setIsAddMenuOpen] = useState(false);
 
   // Bind the dialog (and its control panels) to a track's effect rack or to
   // the master chain. Track callers keep passing trackId only.
   const resolvedTarget: EffectsTarget = target ?? { kind: 'track', trackId: trackId ?? '' };
+  const isMaster = resolvedTarget.kind === 'master';
+  const targetTrackId = resolvedTarget.kind === 'track' ? resolvedTarget.trackId : null;
+
+  const trackEffects = useTrackStore((state) => {
+    if (targetTrackId === null) return undefined;
+    return state.tracks.find((t) => t.id === targetTrackId)?.effects;
+  });
+  const addTrackEffect = useTrackStore((state) => state.addTrackEffect);
+  const removeTrackEffect = useTrackStore((state) => state.removeTrackEffect);
+  const reorderTrackEffects = useTrackStore((state) => state.reorderTrackEffects);
+
+  const masterEffects = useTransportStore((state) => state.masterEffects);
+  const addMasterEffect = useTransportStore((state) => state.addMasterEffect);
+  const removeMasterEffect = useTransportStore((state) => state.removeMasterEffect);
+  const reorderMasterEffects = useTransportStore((state) => state.reorderMasterEffects);
+
+  const effects: EffectInstance[] = useMemo(
+    () => (isMaster ? masterEffects : (trackEffects ?? [])),
+    [isMaster, masterEffects, trackEffects],
+  );
+
+  const [selectedEffectId, setSelectedEffectId] = useState<string | null>(
+    () => effects[0]?.id ?? null,
+  );
+
+  // Keep selectedEffectId valid when effects are added/removed or target changes
+  useEffect(() => {
+    if (effects.length === 0) {
+      if (selectedEffectId !== null) setSelectedEffectId(null);
+      return;
+    }
+    if (!selectedEffectId || !effects.some((e) => e.id === selectedEffectId)) {
+      setSelectedEffectId(effects[0].id);
+    }
+  }, [effects, selectedEffectId]);
+
+  const selectedEffect = effects.find((e) => e.id === selectedEffectId) ?? null;
+
+  const handleAddEffect = (type: EffectType) => {
+    const newId =
+      targetTrackId !== null ? addTrackEffect(targetTrackId, type) : addMasterEffect(type);
+    setSelectedEffectId(newId);
+    setIsAddMenuOpen(false);
+  };
+
+  const handleRemoveEffect = (effectId: string) => {
+    if (targetTrackId !== null) {
+      removeTrackEffect(targetTrackId, effectId);
+    } else {
+      removeMasterEffect(effectId);
+    }
+  };
+
+  const handleReorderEffect = (fromIndex: number, toIndex: number) => {
+    if (targetTrackId !== null) {
+      reorderTrackEffects(targetTrackId, fromIndex, toIndex);
+    } else {
+      reorderMasterEffects(fromIndex, toIndex);
+    }
+  };
+
+  // Compute display labels; append #N when multiple instances of the same type exist
+  const typeCounts = new Map<EffectType, number>();
+  for (const fx of effects) {
+    typeCounts.set(fx.type, (typeCounts.get(fx.type) ?? 0) + 1);
+  }
+  const seenCounts = new Map<EffectType, number>();
+  const getInstanceLabel = (fx: EffectInstance): string => {
+    const base = getEffectLabel(fx.type);
+    const total = typeCounts.get(fx.type) ?? 1;
+    if (total <= 1) return base;
+    const idx = (seenCounts.get(fx.type) ?? 0) + 1;
+    seenCounts.set(fx.type, idx);
+    return `${base} #${idx}`;
+  };
 
   // Handle dragging
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -128,26 +202,118 @@ export default function EffectsDialog({
       </div>
       <div className={styles.content}>
         <div className={styles.leftPane}>
-          <h3>Effects</h3>
-          <ul className={styles.effectsList}>
-            {EFFECTS_LIST.map((effect) => (
-              <li
-                key={effect}
-                className={`${styles.effectItem} ${selectedEffect === effect ? styles.selected : ''}`}
-                onClick={() => setSelectedEffect(effect as EffectType)}
+          <div className={styles.leftHeader}>
+            <h3>Effects</h3>
+            <div className={styles.addMenuWrapper}>
+              <button
+                type="button"
+                className={styles.addBtn}
+                onClick={() => setIsAddMenuOpen((open) => !open)}
+                aria-expanded={isAddMenuOpen}
+                aria-haspopup="menu"
               >
-                {effect}
-              </li>
-            ))}
-          </ul>
+                + Add
+              </button>
+              {isAddMenuOpen && (
+                <div className={styles.addMenu} role="menu" aria-label="Available effects">
+                  {AVAILABLE_EFFECTS.map((fx) => (
+                    <button
+                      key={fx.type}
+                      type="button"
+                      role="menuitem"
+                      className={styles.addMenuItem}
+                      onClick={() => handleAddEffect(fx.type)}
+                    >
+                      {fx.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          {effects.length === 0 ? (
+            <div className={styles.emptyList}>No effects added</div>
+          ) : (
+            <ul className={styles.effectsList}>
+              {effects.map((effect, index) => {
+                const label = getInstanceLabel(effect);
+                const isSelected = selectedEffect?.id === effect.id;
+                return (
+                  <li
+                    key={effect.id}
+                    className={`${styles.effectItem} ${isSelected ? styles.selected : ''} ${!effect.settings.enabled ? styles.bypassed : ''}`}
+                    onClick={() => setSelectedEffectId(effect.id)}
+                  >
+                    <span className={styles.effectLabel} title={label}>
+                      {label}
+                    </span>
+                    <span className={styles.effectActions}>
+                      <button
+                        type="button"
+                        className={styles.itemActionBtn}
+                        aria-label={`Move ${label} up`}
+                        disabled={index === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleReorderEffect(index, index - 1);
+                        }}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.itemActionBtn}
+                        aria-label={`Move ${label} down`}
+                        disabled={index === effects.length - 1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleReorderEffect(index, index + 1);
+                        }}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.itemActionBtn} ${styles.removeBtn}`}
+                        aria-label={`Remove ${label}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveEffect(effect.id);
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
         <div className={styles.rightPane}>
-          {selectedEffect === 'Compressor' && <CompressorControls target={resolvedTarget} />}
-          {selectedEffect === 'Gate' && <GateControls target={resolvedTarget} />}
-          {selectedEffect === 'NAM' && <NamControls target={resolvedTarget} />}
-          {selectedEffect === 'Equalizer' && <EQControls target={resolvedTarget} />}
-          {selectedEffect === 'Delay' && <DelayControls target={resolvedTarget} />}
-          {selectedEffect === 'Reverb' && <ReverbControls target={resolvedTarget} />}
+          {!selectedEffect && (
+            <div className={styles.placeholder}>
+              Click &ldquo;+ Add&rdquo; to add an effect to this channel.
+            </div>
+          )}
+          {selectedEffect?.type === 'compressor' && (
+            <CompressorControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
+          {selectedEffect?.type === 'gate' && (
+            <GateControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
+          {selectedEffect?.type === 'nam' && (
+            <NamControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
+          {selectedEffect?.type === 'eq' && (
+            <EQControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
+          {selectedEffect?.type === 'delay' && (
+            <DelayControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
+          {selectedEffect?.type === 'reverb' && (
+            <ReverbControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
         </div>
       </div>
       <div className={styles.resizeHandle} onMouseDown={handleResizeMouseDown} />

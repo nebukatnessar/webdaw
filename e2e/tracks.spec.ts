@@ -63,17 +63,46 @@ test.describe('Transport and tracks', () => {
     await expect(soloBtn).toHaveClass(/toggled/);
   });
 
-  test('opens and closes track effects dialog', async ({ page }) => {
+  test('opens and manages dynamic track effects chain', async ({ page }) => {
     await page.getByRole('button', { name: '+ Track' }).click();
     const track1 = page.getByRole('listbox', { name: 'Track list' }).getByRole('option', { name: 'Track Track 1' });
 
     await track1.getByRole('button', { name: 'FX' }).click();
     await expect(page.getByText('Effects - Track 1')).toBeVisible();
+    await expect(page.getByText('No effects added')).toBeVisible();
+
+    // Open available effects menu and verify all effects are listed
+    await page.getByRole('button', { name: '+ Add' }).click();
+    const menu = page.getByRole('menu', { name: 'Available effects' });
     for (const effect of ['Gate', 'NAM', 'Equalizer', 'Compressor', 'Delay', 'Reverb']) {
-      await expect(page.locator('li', { hasText: effect })).toBeVisible();
+      await expect(menu.getByRole('menuitem', { name: effect })).toBeVisible();
     }
 
-    await page.getByRole('button', { name: '✕' }).click();
+    // Add Compressor, then add a second Compressor instance
+    await menu.getByRole('menuitem', { name: 'Compressor' }).click();
+    await expect(page.locator('li', { hasText: 'Compressor' })).toBeVisible();
+
+    await page.getByRole('button', { name: '+ Add' }).click();
+    await page.getByRole('menu', { name: 'Available effects' }).getByRole('menuitem', { name: 'Compressor' }).click();
+    await expect(page.locator('li', { hasText: 'Compressor #1' })).toBeVisible();
+    await expect(page.locator('li', { hasText: 'Compressor #2' })).toBeVisible();
+
+    // Add Delay and move it up in the chain
+    await page.getByRole('button', { name: '+ Add' }).click();
+    await page.getByRole('menu', { name: 'Available effects' }).getByRole('menuitem', { name: 'Delay' }).click();
+    await expect(page.locator('li', { hasText: 'Delay' })).toBeVisible();
+    await page.getByRole('button', { name: 'Move Delay up' }).click();
+
+    const listItems = page.locator('ul li');
+    await expect(listItems.nth(0)).toContainText('Compressor #1');
+    await expect(listItems.nth(1)).toContainText('Delay');
+    await expect(listItems.nth(2)).toContainText('Compressor #2');
+
+    // Remove Delay
+    await page.getByRole('button', { name: 'Remove Delay' }).click();
+    await expect(page.locator('li', { hasText: 'Delay' })).toBeHidden();
+
+    await page.getByRole('button', { name: '✕', exact: true }).click();
     await expect(page.getByText('Effects - Track 1')).toBeHidden();
   });
 

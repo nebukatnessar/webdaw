@@ -1,4 +1,4 @@
-import type { MasterEffects, MidiNote } from './daw';
+import type { EffectInstance, LegacyMasterEffects, MasterEffects, MidiNote } from './daw';
 
 // Project metadata stored in localStorage for the load dialog
 export interface ProjectMetadata {
@@ -20,7 +20,7 @@ export interface ProjectTransportState {
   selectionEnd: number | null;
   masterVolume: number;
   // Master insert effect settings; absent in older projects (all bypassed)
-  masterEffects?: MasterEffects;
+  masterEffects?: MasterEffects | LegacyMasterEffects;
 }
 
 // Full project state that gets saved to project.json
@@ -48,6 +48,7 @@ export interface SerializedTrack {
   recordingMode?: 'layered' | 'multiTake';
   showAllTakes?: boolean;
   clips: SerializedClip[];
+  effects?: EffectInstance[];
   compressor?: { enabled: boolean; threshold: number; ratio: number; attack: number; release: number; knee: number; makeupGain: number };
   gate?: { enabled: boolean; threshold: number; attack: number; hold: number; release: number; range: number };
   nam?: {

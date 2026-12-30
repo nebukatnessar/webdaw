@@ -1,13 +1,12 @@
 import { useState, useEffect } from 'react';
 import type { EffectsTarget, EQSettings } from '../../types/daw';
-
-import { useTrackStore } from '../../store/trackStore';
-import { useTransportStore } from '../../store/transportStore';
 import { getDefaultEQSettings } from '../../audio/eq';
+import { useChannelEffect } from './useEffectInstance';
 
 interface EQControlsProps {
   trackId?: string;
   target?: EffectsTarget;
+  effectId: string;
 }
 
 type NumericEQKey = Exclude<keyof EQSettings, 'enabled'>;
@@ -24,18 +23,13 @@ const EQ_PARAMS = {
   highQ: { min: 0.1, max: 5, step: 0.1, label: 'High Q' },
 } as const;
 
-export default function EQControls({ trackId, target }: EQControlsProps) {
+export default function EQControls({ trackId, target, effectId }: EQControlsProps) {
   const resolvedTarget: EffectsTarget = target ?? { kind: 'track', trackId: trackId ?? '' };
-  const targetTrackId = resolvedTarget.kind === 'track' ? resolvedTarget.trackId : null;
-  const isMaster = resolvedTarget.kind === 'master';
-  const updateTrack = useTrackStore((state) => state.updateTrack);
-  const track = useTrackStore((state) =>
-    targetTrackId !== null ? state.tracks.find((t) => t.id === targetTrackId) : undefined
+  const { settings: storedSettings, updateSettings } = useChannelEffect(
+    resolvedTarget,
+    effectId,
+    'eq',
   );
-  const setMasterEffect = useTransportStore((state) => state.setMasterEffect);
-  const masterEQ = useTransportStore((state) => (isMaster ? state.masterEffects.eq : undefined));
-
-  const storedSettings = isMaster ? masterEQ : track?.eq;
 
   const [settings, setSettings] = useState<EQSettings>(
     storedSettings || getDefaultEQSettings()
@@ -49,11 +43,7 @@ export default function EQControls({ trackId, target }: EQControlsProps) {
   }, [storedSettings]);
 
   const writeSettings = (newSettings: EQSettings) => {
-    if (targetTrackId !== null) {
-      updateTrack(targetTrackId, { eq: newSettings });
-    } else {
-      setMasterEffect('eq', newSettings);
-    }
+    updateSettings(newSettings);
   };
 
   const handleChange = (param: NumericEQKey, value: number) => {

@@ -1,9 +1,13 @@
 import { getBuffer } from './engine';
 import { encodeWav } from './wav';
-import type { CompressorSettings, GateSettings, NamSettings, Track, Project } from '../types/daw';
-import { createAndConfigureCompressor, getDefaultCompressorSettings } from './compressor';
-import { createAndConfigureGate, getDefaultGateSettings } from './gate';
-import { createAndConfigureNam, getDefaultNamSettings } from './nam';
+import type { EffectInstance, Track, Project } from '../types/daw';
+import { createAndConfigureCompressor } from './compressor';
+import { createAndConfigureGate } from './gate';
+import { createAndConfigureNam } from './nam';
+import { createAndConfigureEQ } from './eq';
+import { createAndConfigureDelay } from './delay';
+import { createAndConfigureReverb } from './reverb';
+import { normalizeEffectsList } from './effects';
 import { getAudibleClips } from './takes';
 import { renderMidiToOfflineContext } from './midiSynth';
 import { useMidiStore } from '../store/midiStore';
@@ -18,28 +22,51 @@ export interface ExportResult {
   duration: number;
 }
 
-function createExportCompressor(
+async function buildOfflineEffectsChain(
   ctx: OfflineAudioContext,
-  settings: CompressorSettings,
-): ReturnType<typeof createAndConfigureCompressor> | null {
-  if (!settings.enabled) return null;
-  return createAndConfigureCompressor(ctx, settings);
-}
+  effects: EffectInstance[],
+): Promise<{ input: AudioNode; output: AudioNode } | null> {
+  const enabled = effects.filter((e) => e.settings.enabled);
+  if (enabled.length === 0) return null;
 
-async function createExportGate(
-  ctx: OfflineAudioContext,
-  settings: GateSettings,
-): Promise<Awaited<ReturnType<typeof createAndConfigureGate>> | null> {
-  if (!settings.enabled) return null;
-  return createAndConfigureGate(ctx, settings);
-}
+  let firstInput: AudioNode | null = null;
+  let currentNode: AudioNode | null = null;
 
-async function createExportNam(
-  ctx: OfflineAudioContext,
-  settings: NamSettings,
-): Promise<Awaited<ReturnType<typeof createAndConfigureNam>> | null> {
-  if (!settings.enabled || !settings.modelId) return null;
-  return createAndConfigureNam(ctx, settings);
+  for (const effect of enabled) {
+    let chain: { input: AudioNode; output: AudioNode } | null = null;
+    switch (effect.type) {
+      case 'gate':
+        chain = await createAndConfigureGate(ctx, effect.settings);
+        break;
+      case 'nam':
+        if (effect.settings.modelId) {
+          chain = await createAndConfigureNam(ctx, effect.settings);
+        }
+        break;
+      case 'eq':
+        chain = createAndConfigureEQ(ctx, effect.settings);
+        break;
+      case 'compressor':
+        chain = createAndConfigureCompressor(ctx, effect.settings);
+        break;
+      case 'delay':
+        chain = createAndConfigureDelay(ctx, effect.settings);
+        break;
+      case 'reverb':
+        chain = createAndConfigureReverb(ctx, effect.settings);
+        break;
+    }
+    if (!chain) continue;
+    if (!firstInput) {
+      firstInput = chain.input;
+    } else if (currentNode) {
+      currentNode.connect(chain.input);
+    }
+    currentNode = chain.output;
+  }
+
+  if (!firstInput || !currentNode) return null;
+  return { input: firstInput, output: currentNode };
 }
 
 export async function exportTrackAsWAV(
@@ -68,18 +95,11 @@ export async function exportTrackAsWAV(
   const gainNode = offlineCtx.createGain();
   gainNode.gain.value = track.volume;
   gainNode.connect(offlineCtx.destination);
-  
-  // Create gate if enabled
-  const gateSettings = track.gate || getDefaultGateSettings();
-  const gate = await createExportGate(offlineCtx, gateSettings);
 
-  // Create NAM amp modeler if enabled
-  const namSettings = track.nam || getDefaultNamSettings();
-  const nam = await createExportNam(offlineCtx, namSettings);
-  
-  // Create compressor if enabled
-  const compressorSettings = track.compressor || getDefaultCompressorSettings();
-  const compressor = createExportCompressor(offlineCtx, compressorSettings);
+  const fxChain = await buildOfflineEffectsChain(offlineCtx, track.effects ?? []);
+  if (fxChain) {
+    fxChain.output.connect(gainNode);
+  }
   
   for (const clip of sortedClips) {
     if (!clip.audioBufferId) continue;
@@ -94,27 +114,8 @@ export async function exportTrackAsWAV(
     const panner = offlineCtx.createStereoPanner();
     panner.pan.value = track.pan;
     
-    // Connect: source -> panner -> gate (if enabled) -> nam (if enabled) -> compressor (if enabled) -> gain -> destination
     source.connect(panner);
-    
-    let currentNode: AudioNode = panner;
-    
-    if (gate) {
-      currentNode.connect(gate.input);
-      currentNode = gate.output;
-    }
-
-    if (nam) {
-      currentNode.connect(nam.input);
-      currentNode = nam.output;
-    }
-    
-    if (compressor) {
-      currentNode.connect(compressor.input);
-      currentNode = compressor.output;
-    }
-    
-    currentNode.connect(gainNode);
+    panner.connect(fxChain ? fxChain.input : gainNode);
     
     const offsetSecs = (clip.bufferOffsetBeats ?? 0) * beatsToSecs;
     const durationSecs = Math.min(buffer.duration - offsetSecs, clip.durationBeats * beatsToSecs);
@@ -167,7 +168,16 @@ export async function exportProjectAsWAV(
   
   const masterGain = offlineCtx.createGain();
   masterGain.gain.value = project.masterVolume ?? 1;
-  masterGain.connect(offlineCtx.destination);
+  const masterFxChain = await buildOfflineEffectsChain(
+    offlineCtx,
+    normalizeEffectsList(project.masterEffects),
+  );
+  if (masterFxChain) {
+    masterGain.connect(masterFxChain.input);
+    masterFxChain.output.connect(offlineCtx.destination);
+  } else {
+    masterGain.connect(offlineCtx.destination);
+  }
   
   for (const track of tracksToExport) {
     const trackGain = offlineCtx.createGain();
@@ -176,38 +186,14 @@ export async function exportProjectAsWAV(
     
     const panner = offlineCtx.createStereoPanner();
     panner.pan.value = track.pan;
-    
-    // Create gate if enabled
-    const gateSettings = track.gate || getDefaultGateSettings();
-    const gate = await createExportGate(offlineCtx, gateSettings);
 
-    // Create NAM amp modeler if enabled
-    const namSettings = track.nam || getDefaultNamSettings();
-    const nam = await createExportNam(offlineCtx, namSettings);
-    
-    // Create compressor if enabled
-    const compressorSettings = track.compressor || getDefaultCompressorSettings();
-    const compressor = createExportCompressor(offlineCtx, compressorSettings);
-    
-    // Connect: panner -> gate (if enabled) -> nam (if enabled) -> compressor (if enabled) -> trackGain -> masterGain
-    let currentNode: AudioNode = panner;
-    
-    if (gate) {
-      currentNode.connect(gate.input);
-      currentNode = gate.output;
+    const fxChain = await buildOfflineEffectsChain(offlineCtx, track.effects ?? []);
+    if (fxChain) {
+      panner.connect(fxChain.input);
+      fxChain.output.connect(trackGain);
+    } else {
+      panner.connect(trackGain);
     }
-
-    if (nam) {
-      currentNode.connect(nam.input);
-      currentNode = nam.output;
-    }
-    
-    if (compressor) {
-      currentNode.connect(compressor.input);
-      currentNode = compressor.output;
-    }
-    
-    currentNode.connect(trackGain);
     
     for (const clip of getAudibleClips(track.clips).sort((a, b) => a.startBeat - b.startBeat)) {
       if (!clip.audioBufferId) continue;

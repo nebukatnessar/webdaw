@@ -1,9 +1,10 @@
 // Track Store with undo/redo functionality
 import { create } from 'zustand';
-import { Track, Clip, FadeType } from '../types/daw';
+import { Track, Clip, FadeType, EffectInstance, EffectType } from '../types/daw';
 import { generateClipId } from '../utils/idGenerator';
 import { groupTakes } from '../audio/takes';
 import { disposeMonarcEngine } from '../audio/midiSynth';
+import { createEffectInstance } from '../audio/effects';
 
 export interface TrackState {
   tracks: Track[];
@@ -88,6 +89,12 @@ export interface TrackState {
   
   // Reorder tracks by moving a track from one index to another
   reorderTrack: (fromIndex: number, toIndex: number) => void;
+
+  // Dynamic per-track effects chain management
+  addTrackEffect: (trackId: string, type: EffectType) => string;
+  removeTrackEffect: (trackId: string, effectId: string) => void;
+  updateTrackEffect: (trackId: string, effectId: string, settings: EffectInstance['settings']) => void;
+  reorderTrackEffects: (trackId: string, fromIndex: number, toIndex: number) => void;
 }
 
 // Clip gain adjustment bounds (issue #147). Values live on each clip as linear
@@ -131,7 +138,7 @@ export const useTrackStore = create<TrackState>((set) => ({
   addTrack: (track) => {
     const id = Date.now().toString();
     set((state) => ({
-      tracks: [...state.tracks, { ...track, id, clips: [] }],
+      tracks: [...state.tracks, { ...track, id, clips: [], effects: track.effects ?? [] }],
       activeTrackId: state.activeTrackId || id,
       selectedTrackIds: state.selectedTrackIds.length === 0 ? [id] : state.selectedTrackIds,
       undoStack: [...state.undoStack, state.tracks],
@@ -152,6 +159,7 @@ export const useTrackStore = create<TrackState>((set) => ({
           volume: 1,
           pan: 0,
           color: '#4f46e5',
+          effects: [],
           clips: [{
             ...clip,
             id: generateClipId(),
@@ -1245,6 +1253,83 @@ export const useTrackStore = create<TrackState>((set) => ({
       newTracks.splice(toIndex, 0, trackToMove);
       return { tracks: newTracks, undoStack: [...state.undoStack, state.tracks], redoStack: [] };
     });
+  },
+
+  addTrackEffect: (trackId, type) => {
+    const instance = createEffectInstance(type);
+    set((state) => ({
+      tracks: state.tracks.map((track) =>
+        track.id === trackId
+          ? { ...track, effects: [...(track.effects ?? []), instance] }
+          : track
+      ),
+      undoStack: [...state.undoStack, state.tracks],
+      redoStack: [],
+    }));
+    return instance.id;
+  },
+
+  removeTrackEffect: (trackId, effectId) => {
+    set((state) => ({
+      tracks: state.tracks.map((track) =>
+        track.id === trackId
+          ? { ...track, effects: (track.effects ?? []).filter((e) => e.id !== effectId) }
+          : track
+      ),
+      undoStack: [...state.undoStack, state.tracks],
+      redoStack: [],
+    }));
+  },
+
+  updateTrackEffect: (trackId, effectId, settings) => {
+    set((state) => {
+      const now = Date.now();
+      const keys = `effect:${effectId}`;
+      const isContinuation =
+        lastUpdateTrackUndo !== null &&
+        lastUpdateTrackUndo.trackId === trackId &&
+        lastUpdateTrackUndo.keys === keys &&
+        now - lastUpdateTrackUndo.at < UPDATE_TRACK_UNDO_COALESCE_MS;
+      lastUpdateTrackUndo = { trackId, keys, at: now };
+
+      return {
+        tracks: state.tracks.map((track) =>
+          track.id === trackId
+            ? {
+                ...track,
+                effects: (track.effects ?? []).map((effect) =>
+                  effect.id === effectId ? ({ ...effect, settings } as EffectInstance) : effect
+                ),
+              }
+            : track
+        ),
+        undoStack: isContinuation ? state.undoStack : [...state.undoStack, state.tracks],
+        redoStack: isContinuation ? state.redoStack : [],
+      };
+    });
+  },
+
+  reorderTrackEffects: (trackId, fromIndex, toIndex) => {
+    set((state) => ({
+      tracks: state.tracks.map((track) => {
+        if (track.id !== trackId) return track;
+        const effects = [...(track.effects ?? [])];
+        if (
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= effects.length ||
+          toIndex >= effects.length ||
+          fromIndex === toIndex
+        ) {
+          return track;
+        }
+        const [moved] = effects.splice(fromIndex, 1);
+        effects.splice(toIndex, 0, moved);
+        return { ...track, effects };
+      }),
+      undoStack: [...state.undoStack, state.tracks],
+      redoStack: [],
+    }));
   },
 }));
 

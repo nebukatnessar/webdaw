@@ -1,12 +1,12 @@
 import { useState, useEffect } from 'react';
 import type { EffectsTarget, CompressorSettings } from '../../types/daw';
-import { useTrackStore } from '../../store/trackStore';
-import { useTransportStore } from '../../store/transportStore';
 import { getDefaultCompressorSettings } from '../../audio/compressor';
+import { useChannelEffect } from './useEffectInstance';
 
 interface CompressorControlsProps {
   trackId?: string;
   target?: EffectsTarget;
+  effectId: string;
 }
 
 type NumericCompressorKey = Exclude<keyof CompressorSettings, 'enabled'>;
@@ -20,19 +20,14 @@ const COMPRESSOR_PARAMS = {
   makeupGain: { min: 0, max: 20, step: 1, label: 'Makeup Gain (dB)' },
 } as const;
 
-export default function CompressorControls({ trackId, target }: CompressorControlsProps) {
+export default function CompressorControls({ trackId, target, effectId }: CompressorControlsProps) {
   const resolvedTarget: EffectsTarget = target ?? { kind: 'track', trackId: trackId ?? '' };
-  const targetTrackId = resolvedTarget.kind === 'track' ? resolvedTarget.trackId : null;
-  const isMaster = resolvedTarget.kind === 'master';
-  const updateTrack = useTrackStore((state) => state.updateTrack);
-  const track = useTrackStore((state) =>
-    targetTrackId !== null ? state.tracks.find((t) => t.id === targetTrackId) : undefined
+  const { settings: storedSettings, updateSettings } = useChannelEffect(
+    resolvedTarget,
+    effectId,
+    'compressor',
   );
-  const setMasterEffect = useTransportStore((state) => state.setMasterEffect);
-  const masterCompressor = useTransportStore((state) => (isMaster ? state.masterEffects.compressor : undefined));
 
-  const storedSettings = isMaster ? masterCompressor : track?.compressor;
-  
   const [settings, setSettings] = useState<CompressorSettings>(
     storedSettings || getDefaultCompressorSettings()
   );
@@ -45,11 +40,7 @@ export default function CompressorControls({ trackId, target }: CompressorContro
   }, [storedSettings]);
 
   const writeSettings = (newSettings: CompressorSettings) => {
-    if (targetTrackId !== null) {
-      updateTrack(targetTrackId, { compressor: newSettings });
-    } else {
-      setMasterEffect('compressor', newSettings);
-    }
+    updateSettings(newSettings);
   };
 
   const handleChange = (param: NumericCompressorKey, value: number) => {
