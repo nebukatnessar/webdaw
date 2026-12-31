@@ -1,4 +1,4 @@
-import type { Track, MasterEffects } from '../types/daw';
+import type { EffectInstance, EffectType, MasterEffects, Track } from '../types/daw';
 import { getAudibleClips } from './takes';
 import { cacheBuffer } from './bufferCache';
 import useTrackStore from '../store/trackStore';
@@ -8,34 +8,28 @@ import { rmsFromAnalyser } from './meterUtils';
 import {
   getOrCreateCompressorNode,
   cleanupCompressorNode,
-  getDefaultCompressorSettings,
 } from './compressor';
 import {
   getOrCreateGateNode,
   cleanupGateNode,
   ensureGateWorkletRegistered,
-  getDefaultGateSettings,
 } from './gate';
 import {
   getOrCreateEQNode,
   cleanupEQNode,
-  getDefaultEQSettings,
 } from './eq';
 import {
   getOrCreateReverbNode,
   cleanupReverbNode,
-  getDefaultReverbSettings,
   loadBundledIRs,
 } from './reverb';
 import {
   getOrCreateDelayNode,
   cleanupDelayNode,
-  getDefaultDelaySettings,
 } from './delay';
 import {
   getOrCreateNamNode,
   cleanupNamNode,
-  getDefaultNamSettings,
 } from './nam';
 import { scheduleClipGainEnvelope } from './clip';
 import { scheduleMidiPlayback, stopAllMidiVoices } from './midiSynth';
@@ -99,14 +93,93 @@ export function setMasterVolume(volume: number): void {
 // touches ids present in the trackNodes map, leaving these alone).
 const MASTER_FX_NODE_KEY = '__master__';
 
+// Tracks active effect instances per channel (trackId or MASTER_FX_NODE_KEY)
+// so removed instances can be disconnected and disposed cleanly.
+const liveChannelEffects = new Map<string, { id: string; type: EffectType }[]>();
+
+function cleanupEffectInstanceNode(type: EffectType, effectId: string): void {
+  switch (type) {
+    case 'gate':
+      cleanupGateNode(effectId);
+      break;
+    case 'nam':
+      cleanupNamNode(effectId);
+      break;
+    case 'eq':
+      cleanupEQNode(effectId);
+      break;
+    case 'compressor':
+      cleanupCompressorNode(effectId);
+      break;
+    case 'delay':
+      cleanupDelayNode(effectId);
+      break;
+    case 'reverb':
+      cleanupReverbNode(effectId);
+      break;
+  }
+}
+
+function connectEffectsChain(
+  ctx: AudioContext,
+  channelKey: string,
+  inputNode: AudioNode,
+  effects: EffectInstance[],
+): AudioNode {
+  const prevEffects = liveChannelEffects.get(channelKey) ?? [];
+  const nextIds = new Set(effects.map((e) => e.id));
+  for (const prev of prevEffects) {
+    if (!nextIds.has(prev.id)) {
+      cleanupEffectInstanceNode(prev.type, prev.id);
+    }
+  }
+  liveChannelEffects.set(
+    channelKey,
+    effects.map((e) => ({ id: e.id, type: e.type })),
+  );
+
+  let currentNode: AudioNode = inputNode;
+
+  for (const effect of effects) {
+    if (!effect.settings.enabled) continue;
+    try {
+      let chain: { input: AudioNode; output: AudioNode };
+      switch (effect.type) {
+        case 'gate':
+          chain = getOrCreateGateNode(ctx, effect.id, effect.settings);
+          break;
+        case 'nam':
+          chain = getOrCreateNamNode(ctx, effect.id, effect.settings);
+          break;
+        case 'eq':
+          chain = getOrCreateEQNode(ctx, effect.id, effect.settings);
+          break;
+        case 'compressor':
+          chain = getOrCreateCompressorNode(ctx, effect.id, effect.settings);
+          break;
+        case 'delay':
+          chain = getOrCreateDelayNode(ctx, effect.id, effect.settings);
+          break;
+        case 'reverb':
+          chain = getOrCreateReverbNode(ctx, effect.id, effect.settings);
+          break;
+      }
+      currentNode.connect(chain.input);
+      currentNode = chain.output;
+    } catch (err) {
+      console.warn(`[audio] Failed to attach ${effect.type} effect (${effect.id}), skipping:`, err);
+    }
+  }
+
+  return currentNode;
+}
+
 /**
- * Rebuilds the master insert chain live: masterGain -> [gate -> eq ->
- * compressor -> delay -> reverb] -> destination, skipping unset/bypassed
- * effects - the same construction pattern as the per-track chain in
- * updateLiveTrackParams. The master gain node is never recreated; only its
- * connections are rewired, so ongoing playback is not interrupted. The VU
- * meter splitter is re-tapped at the end of the chain so the meters show
- * the post-insert signal.
+ * Rebuilds the master insert chain live in the user-configured order,
+ * skipping bypassed effects. The master gain node is never recreated; only
+ * its connections are rewired, so ongoing playback is not interrupted.
+ * The VU meter splitter is re-tapped at the end of the chain so the meters
+ * show the post-insert signal.
  */
 export function applyMasterEffects(masterEffects: MasterEffects): void {
   const ctx = getAudioContext();
@@ -115,47 +188,9 @@ export function applyMasterEffects(masterEffects: MasterEffects): void {
 
   master.disconnect();
 
-  // Same order as the per-track chain: dynamics -> EQ -> time-based effects.
-  let currentNode: AudioNode = master;
-
-  if (masterEffects.gate?.enabled) {
-    const gate = getOrCreateGateNode(ctx, MASTER_FX_NODE_KEY, masterEffects.gate);
-    currentNode.connect(gate.input);
-    currentNode = gate.output;
-  }
-
-  if (masterEffects.nam?.enabled) {
-    const nam = getOrCreateNamNode(ctx, MASTER_FX_NODE_KEY, masterEffects.nam);
-    currentNode.connect(nam.input);
-    currentNode = nam.output;
-  }
-
-  if (masterEffects.eq?.enabled) {
-    const eq = getOrCreateEQNode(ctx, MASTER_FX_NODE_KEY, masterEffects.eq);
-    currentNode.connect(eq.input);
-    currentNode = eq.output;
-  }
-
-  if (masterEffects.compressor?.enabled) {
-    const compressor = getOrCreateCompressorNode(ctx, MASTER_FX_NODE_KEY, masterEffects.compressor);
-    currentNode.connect(compressor.input);
-    currentNode = compressor.output;
-  }
-
-  if (masterEffects.delay?.enabled) {
-    const delay = getOrCreateDelayNode(ctx, MASTER_FX_NODE_KEY, masterEffects.delay);
-    currentNode.connect(delay.input);
-    currentNode = delay.output;
-  }
-
-  if (masterEffects.reverb?.enabled) {
-    const reverb = getOrCreateReverbNode(ctx, MASTER_FX_NODE_KEY, masterEffects.reverb);
-    currentNode.connect(reverb.input);
-    currentNode = reverb.output;
-  }
-
-  currentNode.connect(ctx.destination);
-  currentNode.connect(masterSplitterNode);
+  const tailNode = connectEffectsChain(ctx, MASTER_FX_NODE_KEY, master, masterEffects);
+  tailNode.connect(ctx.destination);
+  tailNode.connect(masterSplitterNode);
 }
 
 /**
@@ -237,24 +272,17 @@ export function updateLiveTrackParams(tracks: Track[]): void {
       trackNodes.delete(id);
       trackAnalysers.get(id)?.disconnect();
       trackAnalysers.delete(id);
-      // Clean up compressor, gate, NAM, EQ, delay, and reverb nodes for removed tracks
-      cleanupCompressorNode(id);
-      cleanupGateNode(id);
-      cleanupNamNode(id);
-      cleanupEQNode(id);
-      cleanupDelayNode(id);
-      cleanupReverbNode(id);
+      const prevEffects = liveChannelEffects.get(id) ?? [];
+      for (const prev of prevEffects) {
+        cleanupEffectInstanceNode(prev.type, prev.id);
+      }
+      liveChannelEffects.delete(id);
     }
   }
 
   const hasSoloed = tracks.some((t) => t.soloed);
+
   for (const track of tracks) {
-    const compressorSettings = track.compressor || getDefaultCompressorSettings();
-    const gateSettings = track.gate || getDefaultGateSettings();
-    const namSettings = track.nam || getDefaultNamSettings();
-    const eqSettings = track.eq || getDefaultEQSettings();
-    const delaySettings = track.delay || getDefaultDelaySettings();
-    const reverbSettings = track.reverb || getDefaultReverbSettings();
     const { gainNode, panner } = getOrCreateTrackNodes(ctx, track.id);
     const audible = hasSoloed ? track.soloed : !track.muted;
     gainNode.gain.value = audible ? track.volume : 0;
@@ -263,54 +291,10 @@ export function updateLiveTrackParams(tracks: Track[]): void {
     // Disconnect existing connections to rebuild the effect chain
     gainNode.disconnect();
 
-    // Build the effect chain: gain -> gate -> nam -> eq -> compressor -> delay -> reverb -> panner
-    // Standard signal processing order: dynamics/amp -> EQ -> time-based effects
-    let currentNode: AudioNode = gainNode;
-
-    // Add gate if enabled
-    if (gateSettings.enabled) {
-      const gate = getOrCreateGateNode(ctx, track.id, gateSettings);
-      currentNode.connect(gate.input);
-      currentNode = gate.output;
-    }
-
-    // Add NAM amp modeler if enabled
-    if (namSettings.enabled) {
-      const nam = getOrCreateNamNode(ctx, track.id, namSettings);
-      currentNode.connect(nam.input);
-      currentNode = nam.output;
-    }
-
-    // Add EQ if enabled
-    if (eqSettings.enabled) {
-      const eq = getOrCreateEQNode(ctx, track.id, eqSettings);
-      currentNode.connect(eq.input);
-      currentNode = eq.output;
-    }
-
-    // Add compressor if enabled
-    if (compressorSettings.enabled) {
-      const compressor = getOrCreateCompressorNode(ctx, track.id, compressorSettings);
-      currentNode.connect(compressor.input);
-      currentNode = compressor.output;
-    }
-
-    // Add delay if enabled
-    if (delaySettings.enabled) {
-      const delay = getOrCreateDelayNode(ctx, track.id, delaySettings);
-      currentNode.connect(delay.input);
-      currentNode = delay.output;
-    }
-
-    // Add reverb if enabled
-    if (reverbSettings.enabled) {
-      const reverb = getOrCreateReverbNode(ctx, track.id, reverbSettings);
-      currentNode.connect(reverb.input);
-      currentNode = reverb.output;
-    }
+    const tailNode = connectEffectsChain(ctx, track.id, gainNode, track.effects ?? []);
 
     // Connect to panner (final destination)
-    currentNode.connect(panner);
+    tailNode.connect(panner);
   }
 }
 

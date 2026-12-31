@@ -1,20 +1,14 @@
 import { decodeFile } from '../audio/engine';
 import { encodeWav } from '../audio/wav';
-import type { MasterEffects, MidiNote, Track } from '../types/daw';
+import type { LegacyMasterEffects, MasterEffects, MidiNote, Track } from '../types/daw';
 import type {
   SerializedProject,
   SerializedTrack,
   ProjectMetadata,
   ProjectFileStructure,
 } from '../types/project';
-import { getDefaultCompressorSettings } from '../audio/compressor';
-import { getDefaultGateSettings } from '../audio/gate';
-import { getDefaultEQSettings } from '../audio/eq';
-import { getDefaultReverbSettings } from '../audio/reverb';
-import { getDefaultDelaySettings } from '../audio/delay';
-import { getDefaultNamSettings } from '../audio/nam';
+import { normalizeEffectsList } from '../audio/effects';
 import { normalizeFadeType } from '../audio/clip';
-import type { ReverbRoomType } from '../types/daw';
 
 // Project version for forward compatibility
 const PROJECT_VERSION = '1.0';
@@ -83,7 +77,7 @@ export function createProjectFromState(
     selectionStart: number | null;
     selectionEnd: number | null;
     masterVolume: number;
-    masterEffects?: MasterEffects;
+    masterEffects?: MasterEffects | LegacyMasterEffects;
   },
   name: string = 'Untitled Project',
   midiNotes?: MidiNote[],
@@ -101,7 +95,7 @@ export function createProjectFromState(
       selectionStart: transportState.selectionStart,
       selectionEnd: transportState.selectionEnd,
       masterVolume: transportState.masterVolume,
-      masterEffects: transportState.masterEffects ?? {},
+      masterEffects: normalizeEffectsList(transportState.masterEffects),
     },
     tracks: tracks.map((track) => ({
       id: track.id,
@@ -116,12 +110,7 @@ export function createProjectFromState(
       drumKitId: track.drumKitId,
       recordingMode: track.recordingMode ?? 'layered',
       showAllTakes: track.showAllTakes ?? false,
-      compressor: track.compressor || getDefaultCompressorSettings(),
-      gate: track.gate || getDefaultGateSettings(),
-      nam: track.nam || getDefaultNamSettings(),
-      eq: track.eq || getDefaultEQSettings(),
-      delay: track.delay || getDefaultDelaySettings(),
-      reverb: track.reverb || getDefaultReverbSettings(),
+      effects: track.effects ?? [],
       clips: track.clips.map((clip) => ({
         id: clip.id,
         trackId: clip.trackId,
@@ -173,12 +162,14 @@ export function convertToTracks(serializedTracks: SerializedTrack[]): Track[] {
     drumKitId: track.drumKitId,
     recordingMode: track.recordingMode ?? 'layered',
     showAllTakes: track.showAllTakes ?? false,
-    compressor: track.compressor || getDefaultCompressorSettings(),
-    gate: track.gate || getDefaultGateSettings(),
-    nam: track.nam || getDefaultNamSettings(),
-    eq: track.eq || getDefaultEQSettings(),
-    delay: track.delay || getDefaultDelaySettings(),
-    reverb: track.reverb ? { ...track.reverb, roomType: track.reverb.roomType as ReverbRoomType } : getDefaultReverbSettings(),
+    effects: normalizeEffectsList(track.effects, {
+      gate: track.gate,
+      nam: track.nam,
+      eq: track.eq,
+      compressor: track.compressor,
+      delay: track.delay,
+      reverb: track.reverb,
+    }),
     clips: track.clips.map((clip) => ({
       id: clip.id,
       trackId: clip.trackId,

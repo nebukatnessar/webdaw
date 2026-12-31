@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import type { MasterEffects } from '../types/daw';
+import type { EffectInstance, EffectType, LegacyMasterEffects, MasterEffects } from '../types/daw';
+import { createEffectInstance, normalizeEffectsList } from '../audio/effects';
 
 interface TransportState {
   bpm: number;
@@ -25,7 +26,10 @@ interface TransportState {
   setSelection: (start: number | null, end: number | null) => void;
   clearSelection: () => void;
   setMasterVolume: (volume: number) => void;
-  setMasterEffect: <K extends keyof MasterEffects>(effect: K, settings: MasterEffects[K]) => void;
+  addMasterEffect: (type: EffectType) => string;
+  removeMasterEffect: (effectId: string) => void;
+  updateMasterEffect: (effectId: string, settings: EffectInstance['settings']) => void;
+  reorderMasterEffects: (fromIndex: number, toIndex: number) => void;
   setTransportState: (state: {
     bpm: number;
     playheadBeats: number;
@@ -36,7 +40,7 @@ interface TransportState {
     selectionStart: number | null;
     selectionEnd: number | null;
     masterVolume?: number;
-    masterEffects?: MasterEffects;
+    masterEffects?: MasterEffects | LegacyMasterEffects;
   }) => void;
 }
 
@@ -51,7 +55,7 @@ export const useTransportStore = create<TransportState>((set) => ({
   selectionStart: null,
   selectionEnd: null,
   masterVolume: 1,
-  masterEffects: {},
+  masterEffects: [],
   setBpm: (bpm) => set({ bpm }),
   play: () => set({ isPlaying: true }),
   pause: () => set({ isPlaying: false }),
@@ -64,10 +68,35 @@ export const useTransportStore = create<TransportState>((set) => ({
   setSelection: (start, end) => set({ selectionStart: start, selectionEnd: end }),
   clearSelection: () => set({ selectionStart: null, selectionEnd: null }),
   setMasterVolume: (masterVolume) => set({ masterVolume: Math.max(0, Math.min(2, masterVolume)) }),
-  setMasterEffect: (effect, settings) => set((state) => {
-    const masterEffects = { ...state.masterEffects };
-    masterEffects[effect] = settings;
-    return { masterEffects };
+  addMasterEffect: (type) => {
+    const instance = createEffectInstance(type);
+    set((state) => ({
+      masterEffects: [...state.masterEffects, instance],
+    }));
+    return instance.id;
+  },
+  removeMasterEffect: (effectId) => set((state) => ({
+    masterEffects: state.masterEffects.filter((e) => e.id !== effectId),
+  })),
+  updateMasterEffect: (effectId, settings) => set((state) => ({
+    masterEffects: state.masterEffects.map((effect) =>
+      effect.id === effectId ? ({ ...effect, settings } as EffectInstance) : effect
+    ),
+  })),
+  reorderMasterEffects: (fromIndex, toIndex) => set((state) => {
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= state.masterEffects.length ||
+      toIndex >= state.masterEffects.length ||
+      fromIndex === toIndex
+    ) {
+      return state;
+    }
+    const next = [...state.masterEffects];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    return { masterEffects: next };
   }),
   setTransportState: (state) => set({
     bpm: state.bpm,
@@ -80,8 +109,7 @@ export const useTransportStore = create<TransportState>((set) => ({
     selectionEnd: state.selectionEnd,
     // Older saved projects won't have this field - default to unity gain.
     masterVolume: Math.max(0, Math.min(2, state.masterVolume ?? 1)),
-    // Older saved projects won't have master effects - default to all bypassed.
-    masterEffects: state.masterEffects ?? {},
+    masterEffects: normalizeEffectsList(state.masterEffects),
   }),
 }));
 

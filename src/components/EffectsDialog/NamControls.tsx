@@ -1,7 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
 import type { EffectsTarget, NamSettings } from '../../types/daw';
-import { useTrackStore } from '../../store/trackStore';
-import { useTransportStore } from '../../store/transportStore';
 import { getAudioContext } from '../../audio/engine';
 import {
   getDefaultNamSettings,
@@ -11,28 +9,23 @@ import {
   subscribeNamStatus,
 } from '../../audio/nam';
 import type { NamStatus } from '../../audio/nam';
+import { useChannelEffect } from './useEffectInstance';
 
 interface NamControlsProps {
   trackId?: string;
   target?: EffectsTarget;
+  effectId: string;
 }
 
-const MASTER_FX_NODE_KEY = '__master__';
-
-export default function NamControls({ trackId, target }: NamControlsProps) {
+export default function NamControls({ trackId, target, effectId }: NamControlsProps) {
   const resolvedTarget: EffectsTarget = target ?? { kind: 'track', trackId: trackId ?? '' };
-  const targetTrackId = resolvedTarget.kind === 'track' ? resolvedTarget.trackId : null;
-  const isMaster = resolvedTarget.kind === 'master';
-  const nodeKey = targetTrackId ?? MASTER_FX_NODE_KEY;
+  const nodeKey = effectId;
 
-  const updateTrack = useTrackStore((state) => state.updateTrack);
-  const track = useTrackStore((state) =>
-    targetTrackId !== null ? state.tracks.find((t) => t.id === targetTrackId) : undefined,
+  const { settings: storedSettings, updateSettings } = useChannelEffect(
+    resolvedTarget,
+    effectId,
+    'nam',
   );
-  const setMasterEffect = useTransportStore((state) => state.setMasterEffect);
-  const masterNam = useTransportStore((state) => (isMaster ? state.masterEffects.nam : undefined));
-
-  const storedSettings = isMaster ? masterNam : track?.nam;
 
   const [settings, setSettings] = useState<NamSettings>(
     storedSettings || getDefaultNamSettings(),
@@ -59,11 +52,7 @@ export default function NamControls({ trackId, target }: NamControlsProps) {
 
   const writeSettings = (newSettings: NamSettings) => {
     setSettings(newSettings);
-    if (targetTrackId !== null) {
-      updateTrack(targetTrackId, { nam: newSettings });
-    } else {
-      setMasterEffect('nam', newSettings);
-    }
+    updateSettings(newSettings);
   };
 
   const handleModelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {

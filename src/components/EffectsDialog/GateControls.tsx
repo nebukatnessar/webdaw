@@ -1,12 +1,12 @@
 import { useState, useEffect } from 'react';
 import type { EffectsTarget, GateSettings } from '../../types/daw';
-import { useTrackStore } from '../../store/trackStore';
-import { useTransportStore } from '../../store/transportStore';
 import { getDefaultGateSettings } from '../../audio/gate';
+import { useChannelEffect } from './useEffectInstance';
 
 interface GateControlsProps {
   trackId?: string;
   target?: EffectsTarget;
+  effectId: string;
 }
 
 type NumericGateKey = Exclude<keyof GateSettings, 'enabled'>;
@@ -19,18 +19,13 @@ const GATE_PARAMS = {
   range: { min: -60, max: 0, step: 1, label: 'Range (dB)' },
 } as const;
 
-export default function GateControls({ trackId, target }: GateControlsProps) {
+export default function GateControls({ trackId, target, effectId }: GateControlsProps) {
   const resolvedTarget: EffectsTarget = target ?? { kind: 'track', trackId: trackId ?? '' };
-  const targetTrackId = resolvedTarget.kind === 'track' ? resolvedTarget.trackId : null;
-  const isMaster = resolvedTarget.kind === 'master';
-  const updateTrack = useTrackStore((state) => state.updateTrack);
-  const track = useTrackStore((state) =>
-    targetTrackId !== null ? state.tracks.find((t) => t.id === targetTrackId) : undefined
+  const { settings: storedSettings, updateSettings } = useChannelEffect(
+    resolvedTarget,
+    effectId,
+    'gate',
   );
-  const setMasterEffect = useTransportStore((state) => state.setMasterEffect);
-  const masterGate = useTransportStore((state) => (isMaster ? state.masterEffects.gate : undefined));
-
-  const storedSettings = isMaster ? masterGate : track?.gate;
 
   const [settings, setSettings] = useState<GateSettings>(
     storedSettings || getDefaultGateSettings()
@@ -44,11 +39,7 @@ export default function GateControls({ trackId, target }: GateControlsProps) {
   }, [storedSettings]);
 
   const writeSettings = (newSettings: GateSettings) => {
-    if (targetTrackId !== null) {
-      updateTrack(targetTrackId, { gate: newSettings });
-    } else {
-      setMasterEffect('gate', newSettings);
-    }
+    updateSettings(newSettings);
   };
 
   const handleChange = (param: NumericGateKey, value: number) => {

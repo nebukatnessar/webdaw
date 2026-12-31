@@ -98,10 +98,30 @@ export interface NamSettings {
 }
 
 
-// Master-chain insert effect settings, mirroring the per-track effect
-// settings on Track. Each effect is optional; an unset (or disabled)
-// effect is excluded from the master insert chain.
-export interface MasterEffects {
+export type EffectType = 'gate' | 'nam' | 'eq' | 'compressor' | 'delay' | 'reverb';
+
+export type EffectSettingsMap = {
+  gate: GateSettings;
+  nam: NamSettings;
+  eq: EQSettings;
+  compressor: CompressorSettings;
+  delay: DelaySettings;
+  reverb: ReverbSettings;
+};
+
+export type EffectInstance =
+  | { id: string; type: 'gate'; settings: GateSettings }
+  | { id: string; type: 'nam'; settings: NamSettings }
+  | { id: string; type: 'eq'; settings: EQSettings }
+  | { id: string; type: 'compressor'; settings: CompressorSettings }
+  | { id: string; type: 'delay'; settings: DelaySettings }
+  | { id: string; type: 'reverb'; settings: ReverbSettings };
+
+// Master-chain insert effects, stored as an ordered list of effect instances.
+export type MasterEffects = EffectInstance[];
+
+// Legacy fixed-slot master effects shape kept for migrating older saved projects.
+export interface LegacyMasterEffects {
   gate?: GateSettings;
   nam?: NamSettings;
   eq?: EQSettings;
@@ -109,7 +129,6 @@ export interface MasterEffects {
   delay?: DelaySettings;
   reverb?: ReverbSettings;
 }
-
 
 // What an effects dialog (and its control panels) is bound to: a specific
 // track's effect rack, or the master chain.
@@ -225,12 +244,7 @@ export interface Track {
   pan: number;    // -1 to 1
   color: string;
   clips: Clip[];
-  compressor?: CompressorSettings;
-  gate?: GateSettings;
-  nam?: NamSettings;
-  eq?: EQSettings;
-  reverb?: ReverbSettings;
-  delay?: DelaySettings;
+  effects?: EffectInstance[];
 }
 
 
