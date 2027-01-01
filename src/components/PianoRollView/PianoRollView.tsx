@@ -5,10 +5,13 @@ import { useMidiStore } from '../../store/midiStore';
 import { useTransportStore, usePixelsPerBeat } from '../../store/transportStore';
 import { BEATS_PER_BAR, MIN_TOTAL_BARS, TIMELINE_MARGIN_BARS } from '../../constants';
 import * as engine from '../../audio/engine';
-import { startNotePreview, stopNotePreview } from '../../audio/midiSynth';
-import { SYNTH_LABELS, type SynthId } from '../../audio/workletSynth';
-import SynthPanel from './SynthPanel';
-import type { MidiNote, SynthId as TrackSynthId } from '../../types/daw';
+import {
+  getListeningInstrumentEffects,
+  startTrackNotePreview,
+  stopTrackNotePreview,
+} from '../../audio/midiSynth';
+import { getEffectLabel } from '../../audio/effects';
+import type { MidiNote } from '../../types/daw';
 
 // Piano roll editor for MIDI note editing (feature #26, tasks #63/#64).
 // The grid is rendered on a canvas: horizontal axis is beats (shared zoom
@@ -110,7 +113,6 @@ export default function PianoRollView() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [kbScrollTop, setKbScrollTop] = useState(0);
   const [tool, setTool] = useState<Tool>('draw');
-  const [showSynthPanel, setShowSynthPanel] = useState(false);
   const [drag, setDrag] = useState<DragState>(null);
   const [basePitch, setBasePitch] = useState(60);
   const [heldKeys, setHeldKeys] = useState<Set<string>>(new Set());
@@ -174,20 +176,26 @@ export default function PianoRollView() {
     return null;
   }, [trackNotes, noteHeight]);
 
-  const trackSynth: TrackSynthId = tracks.find((t) => t.id === trackId)?.synth ?? 'base';
+  const selectedTrack = useMemo(
+    () => tracks.find((t) => t.id === trackId) ?? null,
+    [tracks, trackId],
+  );
 
-  const trackMonarcParams = tracks.find((t) => t.id === trackId)?.monarcParams;
-
-  const trackDrumParams = tracks.find((t) => t.id === trackId)?.drumParams;
-
-  const trackDrumKitId = tracks.find((t) => t.id === trackId)?.drumKitId;
+  const listeningInstruments = useMemo(
+    () => (selectedTrack ? getListeningInstrumentEffects(selectedTrack) : []),
+    [selectedTrack],
+  );
 
   const previewNote = useCallback((pitch: number, velocity = 100, key?: string) => {
-    if (!trackId) return;
-    const dest = engine.getTrackDestination(trackId);
-    if (!dest) return;
-    startNotePreview(engine.getAudioContext(), dest, trackSynth, { pitch, velocity }, key ?? `pitch-${pitch}-${Date.now()}`, trackId, trackMonarcParams, trackDrumParams, trackDrumKitId);
-  }, [trackId, trackSynth, trackMonarcParams, trackDrumParams, trackDrumKitId]);
+    if (!selectedTrack) return;
+    startTrackNotePreview(
+      engine.getAudioContext(),
+      selectedTrack,
+      (tId, fxId) => engine.getInstrumentDestination(tId, fxId),
+      { pitch, velocity },
+      key ?? `pitch-${pitch}-${Date.now()}`,
+    );
+  }, [selectedTrack]);
 
   const ensureAudio = useCallback(() => {
     void engine.resumeContext();
@@ -379,7 +387,7 @@ export default function PianoRollView() {
       const k = e.key.toLowerCase();
       if (KEY_TO_SEMITONE[k] !== undefined) {
         setHeldKeys((s) => { const n = new Set(s); n.delete(k); return n; });
-        stopNotePreview(`kb-${k}`);
+        stopTrackNotePreview(`kb-${k}`);
       }
     };
     const onDelete = (e: KeyboardEvent) => {
@@ -421,7 +429,7 @@ export default function PianoRollView() {
       window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('keydown', onDelete, true);
     };
-  }, [basePitch, trackId, trackSynth, selectedNoteIds, gridDivisionBeats, ensureAudio, previewNote, removeNotes, midiUndo, midiRedo, moveNotes]);
+  }, [basePitch, trackId, selectedNoteIds, gridDivisionBeats, ensureAudio, previewNote, removeNotes, midiUndo, midiRedo, moveNotes]);
 
   // Canvas rendering (grid + notes only; the ruler strip is a separate sticky
   // DOM element so it stays visible while scrolling vertically)
@@ -554,7 +562,7 @@ export default function PianoRollView() {
     ensureAudio();
     previewNote(pitch, 100, `key-${pitch}`);
   };
-  const handleKeyMouseUp = (pitch: number) => stopNotePreview(`key-${pitch}`);
+  const handleKeyMouseUp = (pitch: number) => stopTrackNotePreview(`key-${pitch}`);
 
   return (
     <div className={styles.outer}>
@@ -568,20 +576,6 @@ export default function PianoRollView() {
           {tracks.length === 0 && <option value="">No tracks</option>}
           {tracks.map((t) => (
             <option key={t.id} value={t.id}>{t.name}</option>
-          ))}
-        </select>
-        <span>Sound:</span>
-        <select
-          value={trackSynth}
-          onChange={(e) => {
-            if (trackId) useTrackStore.getState().updateTrack(trackId, { synth: e.target.value as SynthId });
-          }}
-          disabled={!trackId}
-          aria-label="Track synth"
-          title="Synth prototype used for this track's MIDI notes"
-        >
-          {(Object.keys(SYNTH_LABELS) as SynthId[]).map((id) => (
-            <option key={id} value={id}>{SYNTH_LABELS[id]}</option>
           ))}
         </select>
         <button
@@ -607,24 +601,16 @@ export default function PianoRollView() {
         </button>
         <span>{isSnapEnabled ? `Snap: 1/${gridDivisionBeats === 4 ? '1' : String(4 / gridDivisionBeats * 4)}` : 'Snap: off'}</span>
         <span>Keys: A–K play notes, Z/X octave</span>
-        <button
-          className={showSynthPanel ? styles.toolActive : ''}
-          onClick={() => setShowSynthPanel((v) => !v)}
-          disabled={!trackId}
-          title="Show/hide the synth parameter panel for this track"
-        >
-          🎛️ Synth
-        </button>
+        {selectedTrack && (
+          <span aria-label="Active track instruments">
+            {listeningInstruments.length > 0
+              ? `Instruments: ${listeningInstruments.map((fx) => getEffectLabel(fx.type)).join(', ')}`
+              : 'No MIDI instrument (add a synth or drum machine in Track FX)'}
+          </span>
+        )}
         <span className={styles.spacer} />
         <span>Alt+scroll to zoom</span>
       </div>
-      {showSynthPanel && trackId && (
-        <SynthPanel
-          trackId={trackId}
-          synth={trackSynth}
-          params={tracks.find((t) => t.id === trackId)?.monarcParams ?? {}}
-        />
-      )}
       <div className={styles.body}>
         <div className={styles.keyboard} style={{ height: '100%' }}>
           {/* Sticky ruler cell above the keys, stays put on vertical scroll */}

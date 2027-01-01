@@ -55,6 +55,12 @@ async function buildOfflineEffectsChain(
       case 'reverb':
         chain = createAndConfigureReverb(ctx, effect.settings);
         break;
+      case 'baseSynth':
+      case 'monarc':
+      case 'fmSynth':
+      case 'drumMachine':
+        // Instrument effects are MIDI generators rather than clip audio processors
+        break;
     }
     if (!chain) continue;
     if (!firstInput) {

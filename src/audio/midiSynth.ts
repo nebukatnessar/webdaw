@@ -1,20 +1,33 @@
-// Synth voices for the piano roll (feature #26). Each track picks a synth
-// prototype (Track.synth): 'base' is a plain sawtooth and 'monarch' is the
-// webMonarc MonarcEngine, both rendered with native nodes on the main thread;
-// 'fm' runs inside the AudioWorklet processor in
-// public/worklets/synth-processor.js (see workletSynth.ts).
-// Every voice routes into the track's existing gain node, so track
-// volume/pan/mute/effects apply to MIDI notes exactly like audio clips.
+// Instrument voices driven by track effects (baseSynth, monarc, fmSynth,
+// drumMachine). Each enabled instrument effect on a track listens to that
+// track's piano roll MIDI notes — except drumMachine when its step sequencer
+// play button is turned on (in which case the step sequencer scheduler drives
+// it in time with the tracks instead).
+// Every voice routes into its effect's node in the track effects chain, so
+// downstream effects, track volume/pan/mute/solo apply automatically.
 // This module is deliberately free of engine imports (the engine calls into
-// it); the audio context and per-track destinations are passed in.
-import type { MidiNote, SynthId, Track } from '../types/daw';
+// it); the audio context and destination resolver are passed in.
+import {
+  DEFAULT_MONARC_PARAMS,
+  type DrumMachineSettings,
+  type DrumVoiceId,
+  type DrumVoiceParams,
+  type EffectInstance,
+  type MidiNote,
+  type MonarcParams,
+  type Track,
+} from '../types/daw';
 import { startWorkletVoice, type WorkletVoice } from './workletSynth';
 import { MonarcEngine } from './monarcEngine';
 import { DrumMachineEngine, pitchToDrumVoice } from './drumMachine';
 import { getCachedKit, getKitLaneByPitch, indexKitLanes, loadDrumKit } from './drumKits';
-import { DEFAULT_MONARC_PARAMS, type MonarcParams } from '../types/daw';
 
-export type TrackDestinationResolver = (trackId: string) => AudioNode | undefined;
+export type InstrumentEffectInstance = Extract<
+  EffectInstance,
+  { type: 'baseSynth' | 'monarc' | 'fmSynth' | 'drumMachine' }
+>;
+
+export type EffectDestinationResolver = (trackId: string, effectId: string) => AudioNode | undefined;
 
 const midiToFreq = (pitch: number): number => 440 * Math.pow(2, (pitch - 69) / 12);
 
@@ -25,26 +38,46 @@ const RELEASE_SECS = 0.08;
 // click, key click). Without this the oscillator would sound forever.
 const PREVIEW_HOLD_SECS = 1.5;
 
-interface Voice {
+interface ActiveVoiceEntry {
+  effectId: string;
   stop: () => void;
 }
 
-// Live voices keyed by caller-supplied key (note id, or key-combo while a
-// computer-keyboard key is held), so note-off releases exactly that voice.
-const activeVoices = new Map<string, Voice>();
+// Live voices keyed by caller-supplied key (playback key, or preview key + effectId)
+// so note-off and per-effect voice cancellation release exactly the right voices.
+const activeVoices = new Map<string, ActiveVoiceEntry>();
+
+/**
+ * Returns all enabled instrument effects on `track` that are currently
+ * listening to piano roll MIDI notes. Drum machines with `sequencerPlaying`
+ * enabled are excluded because they play from their own step sequencer instead.
+ */
+export function getListeningInstrumentEffects(track: Track): InstrumentEffectInstance[] {
+  const result: InstrumentEffectInstance[] = [];
+  for (const fx of track.effects ?? []) {
+    if (!fx.settings.enabled) continue;
+    if (fx.type === 'baseSynth' || fx.type === 'monarc' || fx.type === 'fmSynth') {
+      result.push(fx);
+    } else if (fx.type === 'drumMachine' && !fx.settings.sequencerPlaying) {
+      result.push(fx);
+    }
+  }
+  return result;
+}
 
 function startBaseVoice(
   ctx: AudioContext,
   destination: AudioNode,
   pitch: number,
   velocity: number,
-  options: { when?: number; durationSecs?: number } = {},
-): Voice {
+  options: { when?: number; durationSecs?: number; gain?: number } = {},
+): { stop: () => void } {
   const osc = ctx.createOscillator();
   osc.type = 'sawtooth';
   osc.frequency.value = midiToFreq(pitch);
   const gain = ctx.createGain();
-  const peak = (velocity / 127) * 0.25;
+  const level = options.gain ?? 0.25;
+  const peak = (velocity / 127) * level;
   const when = options.when ?? ctx.currentTime;
   const duration = options.durationSecs ?? PREVIEW_HOLD_SECS;
   gain.gain.setValueAtTime(0.0001, when);
@@ -69,17 +102,19 @@ function startBaseVoice(
   };
 }
 
-// One MonarcEngine per track: it is monophonic with its own held-note stack,
-// so a single long-lived voice engine per track is the natural fit. Created
-// lazily on first use, keyed by track id, and torn down when the track is gone.
+// One MonarcEngine per monarc effect instance (keyed by effectId).
 const monarcEngines = new Map<string, MonarcEngine>();
 
-function getMonarcEngine(ctx: AudioContext, trackId: string, destination: AudioNode, params?: Partial<MonarcParams>): MonarcEngine {
-  let engine = monarcEngines.get(trackId);
+function getMonarcEngine(
+  ctx: AudioContext,
+  effectId: string,
+  destination: AudioNode,
+  params?: Partial<MonarcParams>,
+): MonarcEngine {
+  let engine = monarcEngines.get(effectId);
   if (!engine) {
     engine = new MonarcEngine({ context: ctx, destination });
-    monarcEngines.set(trackId, engine);
-    // Apply stored/default params once at creation
+    monarcEngines.set(effectId, engine);
     const merged = { ...DEFAULT_MONARC_PARAMS, ...params };
     for (const [name, value] of Object.entries(merged)) {
       engine.setParam(name, value as number | OscillatorType);
@@ -89,83 +124,126 @@ function getMonarcEngine(ctx: AudioContext, trackId: string, destination: AudioN
 }
 
 /**
- * Push a Monarc parameter change to the track's live engine (if one exists),
- * so knob tweaks are audible immediately, and return the merged param set.
+ * Push a Monarc parameter change to the effect's live engine so knob tweaks
+ * are audible immediately.
  */
 export function applyMonarcParam(
   ctx: AudioContext,
-  trackId: string,
+  effectId: string,
   destination: AudioNode,
   name: string,
   value: number | OscillatorType,
   params?: Partial<MonarcParams>,
 ): void {
-  const engine = getMonarcEngine(ctx, trackId, destination, params);
+  const engine = getMonarcEngine(ctx, effectId, destination, params);
   engine.setParam(name, value);
 }
 
-export function disposeMonarcEngine(trackId: string): void {
-  monarcEngines.get(trackId)?.dispose();
-  monarcEngines.delete(trackId);
+export function disposeMonarcEngine(effectId: string): void {
+  monarcEngines.get(effectId)?.dispose();
+  monarcEngines.delete(effectId);
 }
 
-// One DrumMachineEngine per track (feature #194): drum lanes are addressed by
-// GM-style pitch (see DRUM_LANE_PITCHES), so a track with synth 'drum' routes
-// its MIDI notes into the engine instead of a pitched synth. Created lazily
-// on first use, keyed by track id, torn down when the track is gone.
+// One DrumMachineEngine per drumMachine effect instance (keyed by effectId).
 const drumEngines = new Map<string, DrumMachineEngine>();
 
-function getDrumEngine(ctx: AudioContext, trackId: string, destination: AudioNode, drumParams?: Track['drumParams']): DrumMachineEngine {
-  let engine = drumEngines.get(trackId);
+function getDrumEngine(
+  ctx: AudioContext,
+  effectId: string,
+  destination: AudioNode,
+  drumParams?: Record<DrumVoiceId, DrumVoiceParams>,
+): DrumMachineEngine {
+  let engine = drumEngines.get(effectId);
   if (!engine) {
     engine = new DrumMachineEngine({ context: ctx, destination }, drumParams);
-    drumEngines.set(trackId, engine);
+    drumEngines.set(effectId, engine);
+  } else if (drumParams) {
+    engine.setAllVoiceParams(drumParams);
   }
   return engine;
 }
 
-export function disposeDrumEngine(trackId: string): void {
-  drumEngines.get(trackId)?.dispose();
-  drumEngines.delete(trackId);
+export function applyDrumVoiceParam(
+  ctx: AudioContext,
+  effectId: string,
+  destination: AudioNode,
+  voice: DrumVoiceId,
+  name: keyof DrumVoiceParams,
+  value: number,
+  drumParams?: Record<DrumVoiceId, DrumVoiceParams>,
+): void {
+  const engine = getDrumEngine(ctx, effectId, destination, drumParams);
+  engine.setVoiceParam(voice, name, value);
+}
+
+export function disposeDrumEngine(effectId: string): void {
+  drumEngines.get(effectId)?.dispose();
+  drumEngines.delete(effectId);
 }
 
 /**
- * Pre-warm a track's bundled sample kit (task #196): fetch + decode run in a
- * Web Worker, so this never blocks the main thread; once resolved the lanes
- * are indexed for pitch lookup. No-op when the track has no kit or it is
- * already cached.
+ * Pre-warm a bundled sample kit so hits play without decode latency.
  */
-export function preloadDrumKit(ctx: AudioContext, track: Track): void {
-  if (track.synth !== 'drum' || !track.drumKitId) return;
-  const existing = getCachedKit(track.drumKitId);
+export function preloadDrumKitById(ctx: AudioContext, kitId?: string): void {
+  if (!kitId) return;
+  const existing = getCachedKit(kitId);
   if (existing) {
     void existing.then((loaded) => indexKitLanes(loaded)).catch(() => undefined);
     return;
   }
-  void loadDrumKit(ctx, track.drumKitId)
+  void loadDrumKit(ctx, kitId)
     .then((loaded) => indexKitLanes(loaded))
     .catch(() => undefined);
 }
 
-function startSynthVoice(
+/**
+ * Trigger a single drum hit (sample kit lane or synthesized voice) on a
+ * specific Drum Machine effect instance. Used by the step sequencer scheduler,
+ * the step sequencer pad audition, and MIDI piano roll playback.
+ */
+export function triggerDrumEffectHit(
   ctx: AudioContext,
   destination: AudioNode,
-  synth: SynthId,
+  effectId: string,
+  settings: DrumMachineSettings,
   pitch: number,
   velocity: number,
-  options: { when?: number; durationSecs?: number; trackId?: string; monarcParams?: Partial<MonarcParams>; drumParams?: Track['drumParams']; drumKitId?: string } = {},
-): Voice {
-  if (synth === 'base') {
-    return startBaseVoice(ctx, destination, pitch, velocity, options);
+  when?: number,
+): void {
+  const engine = getDrumEngine(ctx, effectId, destination, settings.drumParams);
+  const kitId = settings.drumKitId;
+  if (kitId) {
+    const loaded = getCachedKit(kitId) ?? loadDrumKit(ctx, kitId);
+    void loaded.then((l) => {
+      const lane = getKitLaneByPitch(kitId, pitch);
+      const buffer = lane ? l.buffers.get(lane.id) : undefined;
+      if (lane && buffer) engine.triggerSample(lane, buffer, velocity / 127, when);
+    }).catch(() => undefined);
+    return;
   }
-  if (synth === 'monarch' && options.trackId) {
-    // Monarc is a monophonic engine with its own amp/filter release envelopes:
-    // noteOn at the note's start time, noteOff when its hold ends (previews)
-    // or when playback stops. A scheduled (future) start is delayed with a
-    // timer so the pitch change happens exactly when the note begins.
-    // Previews (no durationSecs) always get a noteOff after PREVIEW_HOLD_SECS
-    // so a drawn/clicked note can never ring forever.
-    const engine = getMonarcEngine(ctx, options.trackId, destination, options.monarcParams);
+  const drumVoice = pitchToDrumVoice(pitch);
+  if (drumVoice) {
+    void engine.trigger(drumVoice, velocity / 127, when).catch(() => undefined);
+  }
+}
+
+function startInstrumentVoice(
+  ctx: AudioContext,
+  destination: AudioNode,
+  effect: InstrumentEffectInstance,
+  pitch: number,
+  velocity: number,
+  options: { when?: number; durationSecs?: number } = {},
+): { stop: () => void } {
+  if (effect.type === 'baseSynth') {
+    return startBaseVoice(ctx, destination, pitch, velocity, {
+      ...options,
+      gain: effect.settings.gain,
+    });
+  }
+
+  if (effect.type === 'monarc') {
+    const engine = getMonarcEngine(ctx, effect.id, destination, effect.settings.params);
     const holdSecs = options.durationSecs ?? PREVIEW_HOLD_SECS;
     const when = options.when ?? ctx.currentTime;
     const delayMs = Math.max(0, (when - ctx.currentTime) * 1000);
@@ -179,87 +257,151 @@ function startSynthVoice(
       },
     };
   }
-  if (synth === 'drum' && options.trackId) {
-    // Drum machine (feature #194): the note's pitch addresses a drum lane -
-    // a bundled sample lane when the track has a kit loaded (task #196),
-    // otherwise a synthesized voice (DRUM_LANE_PITCHES, task #195). A drum
-    // hit is a one-shot, so duration is ignored; `when` gives
-    // sample-accurate, transport-synced triggering.
-    const engine = getDrumEngine(ctx, options.trackId, destination, options.drumParams);
-    const kitId = options.drumKitId;
-    if (kitId) {
-      // Kick off the kit load if it hasn't started (e.g. preview before the
-      // sequencer's preload effect ran); once it resolves, hits on sample
-      // lanes play the one-shots. Until then the hit is dropped rather than
-      // falling back to a synth voice on a sample lane.
-      const loaded = getCachedKit(kitId) ?? loadDrumKit(ctx, kitId);
-      void loaded.then((l) => {
-        const lane = getKitLaneByPitch(kitId, pitch);
-        const buffer = lane ? l.buffers.get(lane.id) : undefined;
-        if (lane && buffer) engine.triggerSample(lane, buffer, velocity / 127, options.when);
-      }).catch(() => undefined);
-      return { stop: () => undefined };
+
+  if (effect.type === 'drumMachine') {
+    const when = options.when;
+    const delayMs = when !== undefined ? Math.max(0, (when - ctx.currentTime) * 1000) : 0;
+    // For far-future MIDI notes, schedule triggering near `when` so stopping
+    // playback or switching the drum machine to sequencer mode can cancel them.
+    if (delayMs > 150) {
+      let cancelled = false;
+      const timer = window.setTimeout(() => {
+        if (cancelled) return;
+        triggerDrumEffectHit(ctx, destination, effect.id, effect.settings, pitch, velocity, when);
+      }, delayMs - 50);
+      return {
+        stop: () => {
+          cancelled = true;
+          window.clearTimeout(timer);
+        },
+      };
     }
-    const drumVoice = pitchToDrumVoice(pitch);
-    if (drumVoice) {
-      void engine.trigger(drumVoice, velocity / 127, options.when).catch(() => undefined);
-    }
+    triggerDrumEffectHit(ctx, destination, effect.id, effect.settings, pitch, velocity, when);
     return { stop: () => undefined };
   }
-  // Worklet prototypes are async (module registration); fire and forget - the
-  // voice registers itself in activeVoices once created.
+
+  // FM synth worklet
   const holdSecs = options.durationSecs ?? PREVIEW_HOLD_SECS;
   let workletVoice: WorkletVoice | null = null;
-  void startWorkletVoice(ctx, destination, synth, { pitch, velocity }, { holdSecs }).then((v) => {
-    workletVoice = v;
+  let stoppedEarly = false;
+  void startWorkletVoice(ctx, destination, 'fm', { pitch, velocity }, {
+    when: options.when,
+    holdSecs,
+  }).then((v) => {
+    if (stoppedEarly) v.stop();
+    else workletVoice = v;
   }).catch(() => undefined);
   return {
     stop: () => {
+      stoppedEarly = true;
       workletVoice?.stop();
     },
   };
 }
 
 /**
- * Preview a single note immediately (piano-roll click, computer-keyboard
- * press). The voice is keyed so stopNotePreview can release it early.
+ * Preview a single note immediately on all MIDI-listening instrument effects
+ * attached to `track` (piano-roll click, computer-keyboard press).
  */
-export function startNotePreview(
+export function startTrackNotePreview(
   ctx: AudioContext,
-  destination: AudioNode,
-  synth: SynthId,
+  track: Track,
+  resolveDestination: EffectDestinationResolver,
   note: Pick<MidiNote, 'pitch' | 'velocity'>,
   key: string,
-  trackId?: string,
-  monarcParams?: Partial<MonarcParams>,
-  drumParams?: Track['drumParams'],
-  drumKitId?: string,
 ): void {
-  stopNotePreview(key);
-  const voice = startSynthVoice(ctx, destination, synth, note.pitch, note.velocity, { trackId, monarcParams, drumParams, drumKitId });
-  activeVoices.set(key, voice);
+  stopTrackNotePreview(key);
+  const instruments = getListeningInstrumentEffects(track);
+  for (const fx of instruments) {
+    const dest = resolveDestination(track.id, fx.id);
+    if (!dest) continue;
+    const voice = startInstrumentVoice(ctx, dest, fx, note.pitch, note.velocity);
+    activeVoices.set(`${key}::${fx.id}`, { effectId: fx.id, stop: voice.stop });
+  }
 }
 
 /**
- * Release a preview voice with a short release ramp (computer-keyboard
- * key-up). No-op if the key isn't held.
+ * Release all preview voices started under `key`.
  */
-export function stopNotePreview(key: string): void {
-  const voice = activeVoices.get(key);
-  if (!voice) return;
-  activeVoices.delete(key);
-  voice.stop();
+export function stopTrackNotePreview(key: string): void {
+  const prefix = `${key}::`;
+  for (const [k, entry] of [...activeVoices.entries()]) {
+    if (k === key || k.startsWith(prefix)) {
+      activeVoices.delete(k);
+      entry.stop();
+    }
+  }
 }
 
 export function stopAllNotePreviews(): void {
-  for (const key of [...activeVoices.keys()]) stopNotePreview(key);
+  for (const [key, entry] of [...activeVoices.entries()]) {
+    activeVoices.delete(key);
+    entry.stop();
+  }
 }
 
 /**
- * Schedule all notes of `tracks` that overlap the playhead window, mirroring
- * schedulePlayback in engine.ts. Notes that ended before the playhead are
- * skipped; notes are cut at their end. Call from the same place audio clips
- * are scheduled so MIDI and audio stay in sync.
+ * Cancel all scheduled/active voices belonging to a specific instrument effect
+ * instance (e.g. when bypassed, removed, or when a drum machine switches into
+ * step sequencer mode).
+ */
+export function stopInstrumentEffectVoices(effectId: string): void {
+  for (const [key, entry] of [...activeVoices.entries()]) {
+    if (entry.effectId === effectId) {
+      activeVoices.delete(key);
+      entry.stop();
+    }
+  }
+  monarcEngines.get(effectId)?.allNotesOff();
+  drumEngines.get(effectId)?.allNotesOff();
+}
+
+/**
+ * Schedule remaining piano roll notes for a single instrument effect from
+ * `playheadBeats` (used when toggling a drum machine back to piano roll mode
+ * while transport is already playing).
+ */
+export function scheduleMidiForEffect(
+  ctx: AudioContext,
+  track: Track,
+  effect: InstrumentEffectInstance,
+  notes: MidiNote[],
+  playheadBeats: number,
+  bpm: number,
+  destination: AudioNode,
+): void {
+  const now = ctx.currentTime;
+  const beatsToSecs = 60 / bpm;
+  const playheadSecs = playheadBeats * beatsToSecs;
+
+  const trackNotes = notes
+    .filter((n) => n.trackId === track.id)
+    .sort((a, b) => a.startBeat - b.startBeat);
+
+  if (effect.type === 'drumMachine' && effect.settings.drumKitId) {
+    preloadDrumKitById(ctx, effect.settings.drumKitId);
+  }
+
+  for (const note of trackNotes) {
+    const noteStartSecs = note.startBeat * beatsToSecs;
+    const noteEndSecs = noteStartSecs + note.durationBeats * beatsToSecs;
+    if (noteEndSecs <= playheadSecs) continue;
+
+    const when = now + Math.max(0, noteStartSecs - playheadSecs);
+    const duration = note.durationBeats * beatsToSecs - Math.max(0, playheadSecs - noteStartSecs);
+    const voice = startInstrumentVoice(ctx, destination, effect, note.pitch, note.velocity, {
+      when,
+      durationSecs: duration,
+    });
+    const key = `playback-${effect.id}-${note.id}-${when}`;
+    activeVoices.set(key, { effectId: effect.id, stop: voice.stop });
+  }
+}
+
+/**
+ * Schedule all notes of `tracks` that overlap the playhead window onto each
+ * track's listening instrument effects. Notes that ended before the playhead
+ * are skipped; notes are cut at their end.
  */
 export function scheduleMidiPlayback(
   ctx: AudioContext,
@@ -267,22 +409,34 @@ export function scheduleMidiPlayback(
   notes: MidiNote[],
   playheadBeats: number,
   bpm: number,
-  resolveDestination: TrackDestinationResolver,
+  resolveDestination: EffectDestinationResolver,
 ): void {
   const now = ctx.currentTime;
   const beatsToSecs = 60 / bpm;
   const playheadSecs = playheadBeats * beatsToSecs;
 
-  // Sort by start so notes sound in timeline order (relevant for the
-  // monophonic Monarc engine: the last-scheduled note wins the voice).
+  // Sort by start so notes sound in timeline order (relevant for monophonic Monarc).
   const ordered = [...notes].sort((a, b) => a.startBeat - b.startBeat);
+  const trackMap = new Map(tracks.map((t) => [t.id, t]));
+  const listeningByTrack = new Map<string, InstrumentEffectInstance[]>();
+
+  for (const track of tracks) {
+    const listening = getListeningInstrumentEffects(track);
+    if (listening.length > 0) {
+      listeningByTrack.set(track.id, listening);
+      for (const fx of listening) {
+        if (fx.type === 'drumMachine' && fx.settings.drumKitId) {
+          preloadDrumKitById(ctx, fx.settings.drumKitId);
+        }
+      }
+    }
+  }
 
   for (const note of ordered) {
-    const track = tracks.find((t) => t.id === note.trackId);
+    const track = trackMap.get(note.trackId);
     if (!track) continue;
-    const destination = resolveDestination(track.id);
-    if (!destination) continue;
-    if (track.muted || (tracks.some((t) => t.soloed) && !track.soloed)) continue;
+    const instruments = listeningByTrack.get(track.id);
+    if (!instruments || instruments.length === 0) continue;
 
     const noteStartSecs = note.startBeat * beatsToSecs;
     const noteEndSecs = noteStartSecs + note.durationBeats * beatsToSecs;
@@ -290,26 +444,24 @@ export function scheduleMidiPlayback(
 
     const when = now + Math.max(0, noteStartSecs - playheadSecs);
     const duration = note.durationBeats * beatsToSecs - Math.max(0, playheadSecs - noteStartSecs);
-    const voice = startSynthVoice(ctx, destination, track.synth ?? 'base', note.pitch, note.velocity, {
-      when,
-      durationSecs: duration,
-      trackId: track.id,
-      monarcParams: track.monarcParams,
-      drumParams: track.drumParams,
-      drumKitId: track.drumKitId,
-    });
-    preloadDrumKit(ctx, track);
-    const key = `playback-${note.id}-${when}`;
-    activeVoices.set(key, voice);
+
+    for (const fx of instruments) {
+      const destination = resolveDestination(track.id, fx.id);
+      if (!destination) continue;
+      const voice = startInstrumentVoice(ctx, destination, fx, note.pitch, note.velocity, {
+        when,
+        durationSecs: duration,
+      });
+      const key = `playback-${fx.id}-${note.id}-${when}`;
+      activeVoices.set(key, { effectId: fx.id, stop: voice.stop });
+    }
   }
 }
 
 /**
- * Render MIDI notes into an OfflineAudioContext (WAV export). Mirrors
- * scheduleMidiPlayback but schedules from beat 0 with no playhead, using a
- * throwaway per-track chain (gain -> panner -> master) shaped like the live
- * one. Only 'base' and 'fm' voices are supported here; 'monarch' and 'drum'
- * (stateful engines that need the live context) are skipped in exports for now.
+ * Render MIDI notes into an OfflineAudioContext (WAV export).
+ * Only 'baseSynth' and 'fmSynth' voices are supported here; 'monarc' and
+ * 'drumMachine' (stateful engines that need the live context) are skipped.
  */
 export function renderMidiToOfflineContext(
   offlineCtx: OfflineAudioContext,
@@ -326,8 +478,11 @@ export function renderMidiToOfflineContext(
     const track = tracks.find((t) => t.id === note.trackId);
     if (!track) continue;
     if (track.muted || (hasSoloed && !track.soloed)) continue;
-    const synth = track.synth ?? 'base';
-    if (synth === 'monarch' || synth === 'drum') continue;
+    const offlineSynths = getListeningInstrumentEffects(track).filter(
+      (fx): fx is Extract<InstrumentEffectInstance, { type: 'baseSynth' | 'fmSynth' }> =>
+        fx.type === 'baseSynth' || fx.type === 'fmSynth',
+    );
+    if (offlineSynths.length === 0) continue;
 
     let chain = chains.get(track.id);
     if (!chain) {
@@ -343,16 +498,19 @@ export function renderMidiToOfflineContext(
 
     const when = note.startBeat * beatsToSecs;
     const durationSecs = note.durationBeats * beatsToSecs;
-    if (synth === 'fm') {
-      void startWorkletVoice(offlineCtx as unknown as AudioContext, chain.gain, 'fm', {
-        pitch: note.pitch,
-        velocity: note.velocity,
-      }, { when, holdSecs: durationSecs }).catch(() => undefined);
-    } else {
-      startBaseVoice(offlineCtx as unknown as AudioContext, chain.gain, note.pitch, note.velocity, {
-        when,
-        durationSecs,
-      });
+    for (const fx of offlineSynths) {
+      if (fx.type === 'fmSynth') {
+        void startWorkletVoice(offlineCtx as unknown as AudioContext, chain.gain, 'fm', {
+          pitch: note.pitch,
+          velocity: note.velocity,
+        }, { when, holdSecs: durationSecs }).catch(() => undefined);
+      } else {
+        startBaseVoice(offlineCtx as unknown as AudioContext, chain.gain, note.pitch, note.velocity, {
+          when,
+          durationSecs,
+          gain: fx.settings.gain,
+        });
+      }
     }
   }
 }

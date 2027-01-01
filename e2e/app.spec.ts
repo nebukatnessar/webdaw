@@ -19,7 +19,7 @@ test.describe('App shell', () => {
     await expect(page.getByRole('button', { name: 'Record', exact: true })).toBeDisabled();
     await expect(page.getByRole('button', { name: '+ Track' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Toggle piano roll' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Toggle step sequencer' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Toggle step sequencer' })).toHaveCount(0);
     await expect(page.getByRole('listbox', { name: 'Track list' }).getByText(/Drop audio files here/i)).toBeVisible();
 
     expect(errors).toEqual([]);

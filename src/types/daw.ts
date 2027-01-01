@@ -98,7 +98,38 @@ export interface NamSettings {
 }
 
 
-export type EffectType = 'gate' | 'nam' | 'eq' | 'compressor' | 'delay' | 'reverb';
+export type StepCount = 16 | 32 | 64;
+
+// Per-lane step velocities (pitch -> { stepIndex -> velocity 1..127 }) stored
+// directly inside DrumMachineSettings so each drum machine owns its own pattern.
+export type DrumSequencerPattern = Record<number, Record<number, number>>;
+
+export interface BaseSynthSettings {
+  enabled: boolean;
+  gain: number; // 0..1 (default 0.25)
+}
+
+export interface MonarcSettings {
+  enabled: boolean;
+  params: MonarcParams;
+}
+
+export interface FmSynthSettings {
+  enabled: boolean;
+}
+
+export interface DrumMachineSettings {
+  enabled: boolean;
+  drumKitId?: string; // bundled sample kit id; absent/empty = synthesized DSP voices
+  drumParams: Record<DrumVoiceId, DrumVoiceParams>;
+  stepCount: StepCount;
+  sequencerPlaying: boolean; // true = play step sequencer in sync with tracks; false = listen to piano roll
+  pattern: DrumSequencerPattern;
+}
+
+export type AudioEffectType = 'gate' | 'nam' | 'eq' | 'compressor' | 'delay' | 'reverb';
+export type InstrumentEffectType = 'baseSynth' | 'monarc' | 'fmSynth' | 'drumMachine';
+export type EffectType = AudioEffectType | InstrumentEffectType;
 
 export type EffectSettingsMap = {
   gate: GateSettings;
@@ -107,6 +138,10 @@ export type EffectSettingsMap = {
   compressor: CompressorSettings;
   delay: DelaySettings;
   reverb: ReverbSettings;
+  baseSynth: BaseSynthSettings;
+  monarc: MonarcSettings;
+  fmSynth: FmSynthSettings;
+  drumMachine: DrumMachineSettings;
 };
 
 export type EffectInstance =
@@ -115,7 +150,11 @@ export type EffectInstance =
   | { id: string; type: 'eq'; settings: EQSettings }
   | { id: string; type: 'compressor'; settings: CompressorSettings }
   | { id: string; type: 'delay'; settings: DelaySettings }
-  | { id: string; type: 'reverb'; settings: ReverbSettings };
+  | { id: string; type: 'reverb'; settings: ReverbSettings }
+  | { id: string; type: 'baseSynth'; settings: BaseSynthSettings }
+  | { id: string; type: 'monarc'; settings: MonarcSettings }
+  | { id: string; type: 'fmSynth'; settings: FmSynthSettings }
+  | { id: string; type: 'drumMachine'; settings: DrumMachineSettings };
 
 // Master-chain insert effects, stored as an ordered list of effect instances.
 export type MasterEffects = EffectInstance[];
@@ -134,12 +173,10 @@ export interface LegacyMasterEffects {
 // track's effect rack, or the master chain.
 export type EffectsTarget = { kind: 'track'; trackId: string } | { kind: 'master' };
 
-// Synth prototype used to audition/play a track's MIDI notes (chosen at the
-// top of the piano roll). 'base' is the plain saw voice; 'drum' routes notes
-// through the drum machine engine (feature #194).
+// Legacy synth identifier kept for migrating older saved projects.
 export type SynthId = 'base' | 'monarch' | 'fm' | 'drum';
 
-// Editable Monarc (webMonarc) engine parameters, stored per track. Keys match
+// Editable Monarc (webMonarc) engine parameters. Keys match
 // MonarcEngine.setParam names; defaults mirror the webMonarc prototype's UI.
 export interface MonarcParams {
   master: number;        // 0..1
@@ -184,8 +221,7 @@ export const DEFAULT_MONARC_PARAMS: MonarcParams = {
 
 
 // Drum machine voices (feature #194, task #195): synthesized DSP voices
-// rendered by the AudioWorklet in public/worklets/drum-processor.js. Lanes of
-// the step sequencer (#197) map 1:1 onto these ids.
+// rendered by the AudioWorklet in public/worklets/drum-processor.js.
 export type DrumVoiceId = 'kick' | 'snare' | 'hihat';
 
 export const DRUM_LABELS: Record<DrumVoiceId, string> = {
@@ -218,8 +254,8 @@ export interface DrumKitLane {
   file: string;        // WAV file within the kit directory
   pitch: number;       // MIDI note number addressing this lane
   chokeGroup: string | null; // lanes sharing a group choke each other (open hat cut by closed hat)
-  gain: number;        // linear per-lane gain, 1 = unity
-  tune: number;        // playbackRate detune in semitones
+  gain?: number;       // linear per-lane gain, default 1 = unity
+  tune?: number;       // playbackRate detune in semitones, default 0
 }
 
 export interface DrumKit {
@@ -234,10 +270,6 @@ export interface Track {
   muted: boolean;
   soloed: boolean;
   armed: boolean;
-  synth?: SynthId;      // MIDI instrument for this track; absent = 'base'
-  monarcParams?: Partial<MonarcParams>; // Monarc knob values; absent = defaults
-  drumParams?: Partial<Record<DrumVoiceId, Partial<DrumVoiceParams>>>; // drum machine voice tuning; absent = defaults
-  drumKitId?: string;  // bundled sample kit for 'drum' tracks; absent = synthesized voices only
   recordingMode?: 'layered' | 'multiTake';
   showAllTakes?: boolean;
   volume: number; // 0–1

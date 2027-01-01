@@ -7,7 +7,7 @@ import type {
   ProjectMetadata,
   ProjectFileStructure,
 } from '../types/project';
-import { normalizeEffectsList } from '../audio/effects';
+import { migrateLegacyTrackInstrument, normalizeEffectsList } from '../audio/effects';
 import { normalizeFadeType } from '../audio/clip';
 
 // Project version for forward compatibility
@@ -105,9 +105,6 @@ export function createProjectFromState(
       volume: track.volume,
       pan: track.pan,
       color: track.color,
-      synth: track.synth ?? 'base',
-      monarcParams: track.monarcParams,
-      drumKitId: track.drumKitId,
       recordingMode: track.recordingMode ?? 'layered',
       showAllTakes: track.showAllTakes ?? false,
       effects: track.effects ?? [],
@@ -157,19 +154,23 @@ export function convertToTracks(serializedTracks: SerializedTrack[]): Track[] {
     volume: track.volume,
     pan: track.pan,
     color: track.color,
-    synth: (track.synth as Track['synth']) ?? 'base',
-    monarcParams: track.monarcParams,
-    drumKitId: track.drumKitId,
     recordingMode: track.recordingMode ?? 'layered',
     showAllTakes: track.showAllTakes ?? false,
-    effects: normalizeEffectsList(track.effects, {
-      gate: track.gate,
-      nam: track.nam,
-      eq: track.eq,
-      compressor: track.compressor,
-      delay: track.delay,
-      reverb: track.reverb,
-    }),
+    effects: migrateLegacyTrackInstrument(
+      {
+        synth: track.synth,
+        monarcParams: track.monarcParams,
+        drumKitId: track.drumKitId,
+      },
+      normalizeEffectsList(track.effects, {
+        gate: track.gate,
+        nam: track.nam,
+        eq: track.eq,
+        compressor: track.compressor,
+        delay: track.delay,
+        reverb: track.reverb,
+      }),
+    ),
     clips: track.clips.map((clip) => ({
       id: clip.id,
       trackId: clip.trackId,

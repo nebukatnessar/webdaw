@@ -31,8 +31,18 @@ import {
   getOrCreateNamNode,
   cleanupNamNode,
 } from './nam';
+import { isInstrumentEffect } from './effects';
 import { scheduleClipGainEnvelope } from './clip';
-import { scheduleMidiPlayback, stopAllMidiVoices } from './midiSynth';
+import {
+  disposeDrumEngine,
+  disposeMonarcEngine,
+  preloadDrumKitById,
+  scheduleMidiForEffect,
+  scheduleMidiPlayback,
+  stopAllMidiVoices,
+  stopInstrumentEffectVoices,
+  triggerDrumEffectHit,
+} from './midiSynth';
 import { useMidiStore } from '../store/midiStore';
 
 let audioCtx: AudioContext | null = null;
@@ -93,9 +103,40 @@ export function setMasterVolume(volume: number): void {
 // touches ids present in the trackNodes map, leaving these alone).
 const MASTER_FX_NODE_KEY = '__master__';
 
+// Persistent unity gain pass-through / summing nodes for instrument effects,
+// keyed by effectId. Instrument engines output into this node so downstream
+// effects in the track rack (EQ, Reverb, Delay, etc.) process their audio.
+const instrumentNodes = new Map<string, GainNode>();
+
+function getOrCreateInstrumentNode(ctx: AudioContext, effectId: string): GainNode {
+  let node = instrumentNodes.get(effectId);
+  if (!node) {
+    node = ctx.createGain();
+    instrumentNodes.set(effectId, node);
+  }
+  return node;
+}
+
+function cleanupInstrumentNode(effectId: string): void {
+  const node = instrumentNodes.get(effectId);
+  if (node) {
+    try {
+      node.disconnect();
+    } catch {
+      // already disconnected
+    }
+    instrumentNodes.delete(effectId);
+  }
+}
+
 // Tracks active effect instances per channel (trackId or MASTER_FX_NODE_KEY)
 // so removed instances can be disconnected and disposed cleanly.
-const liveChannelEffects = new Map<string, { id: string; type: EffectType }[]>();
+interface LiveEffectEntry {
+  id: string;
+  type: EffectType;
+  output?: AudioNode;
+}
+const liveChannelEffects = new Map<string, LiveEffectEntry[]>();
 
 function cleanupEffectInstanceNode(type: EffectType, effectId: string): void {
   switch (type) {
@@ -117,6 +158,23 @@ function cleanupEffectInstanceNode(type: EffectType, effectId: string): void {
     case 'reverb':
       cleanupReverbNode(effectId);
       break;
+    case 'baseSynth':
+    case 'fmSynth':
+      stopInstrumentEffectVoices(effectId);
+      cleanupInstrumentNode(effectId);
+      break;
+    case 'monarc':
+      stopInstrumentEffectVoices(effectId);
+      disposeMonarcEngine(effectId);
+      cleanupInstrumentNode(effectId);
+      break;
+    case 'drumMachine':
+      stopInstrumentEffectVoices(effectId);
+      disposeDrumEngine(effectId);
+      cleanupInstrumentNode(effectId);
+      nextStepByEffectId.delete(effectId);
+      prevDrumSequencerPlaying.delete(effectId);
+      break;
   }
 }
 
@@ -129,19 +187,44 @@ function connectEffectsChain(
   const prevEffects = liveChannelEffects.get(channelKey) ?? [];
   const nextIds = new Set(effects.map((e) => e.id));
   for (const prev of prevEffects) {
+    if (prev.output) {
+      try {
+        prev.output.disconnect();
+      } catch {
+        // already disconnected
+      }
+    }
     if (!nextIds.has(prev.id)) {
       cleanupEffectInstanceNode(prev.type, prev.id);
     }
   }
-  liveChannelEffects.set(
-    channelKey,
-    effects.map((e) => ({ id: e.id, type: e.type })),
-  );
 
   let currentNode: AudioNode = inputNode;
+  const nextLiveEntries: LiveEffectEntry[] = [];
 
   for (const effect of effects) {
-    if (!effect.settings.enabled) continue;
+    if (!effect.settings.enabled) {
+      if (isInstrumentEffect(effect.type)) {
+        stopInstrumentEffectVoices(effect.id);
+        if (effect.type === 'drumMachine') {
+          nextStepByEffectId.delete(effect.id);
+        }
+      }
+      nextLiveEntries.push({ id: effect.id, type: effect.type });
+      continue;
+    }
+
+    if (isInstrumentEffect(effect.type)) {
+      const node = getOrCreateInstrumentNode(ctx, effect.id);
+      if (effect.type === 'drumMachine' && effect.settings.drumKitId) {
+        preloadDrumKitById(ctx, effect.settings.drumKitId);
+      }
+      currentNode.connect(node);
+      currentNode = node;
+      nextLiveEntries.push({ id: effect.id, type: effect.type, output: node });
+      continue;
+    }
+
     try {
       let chain: { input: AudioNode; output: AudioNode };
       switch (effect.type) {
@@ -166,11 +249,14 @@ function connectEffectsChain(
       }
       currentNode.connect(chain.input);
       currentNode = chain.output;
+      nextLiveEntries.push({ id: effect.id, type: effect.type, output: chain.output });
     } catch (err) {
       console.warn(`[audio] Failed to attach ${effect.type} effect (${effect.id}), skipping:`, err);
+      nextLiveEntries.push({ id: effect.id, type: effect.type });
     }
   }
 
+  liveChannelEffects.set(channelKey, nextLiveEntries);
   return currentNode;
 }
 
@@ -203,11 +289,10 @@ export function getMasterLevels(): { left: number; right: number } {
   return { left: rmsFromAnalyser(masterAnalyserL), right: rmsFromAnalyser(masterAnalyserR) };
 }
 
-// One persistent gain+pan node per track, reused across the whole session
-// instead of being recreated (and re-snapshotted) every time playback
-// starts. This is what lets volume/pan/mute/solo changes take effect live,
-// on whatever is currently playing, rather than only on the next Play.
-const trackNodes = new Map<string, { gainNode: GainNode; panner: StereoPannerNode }>();
+// One persistent input -> [effects chain] -> gain(volume/mute/solo) -> panner
+// pipeline per track, reused across the whole session so volume/pan/mute/solo
+// and effect changes apply live to ongoing clips, synths, and drum machines.
+const trackNodes = new Map<string, { inputNode: GainNode; gainNode: GainNode; panner: StereoPannerNode }>();
 
 // Per-track analyser tapping each track's post-fader, post-pan signal (the
 // same point its audio reaches the master bus), for a per-track VU meter in
@@ -218,8 +303,10 @@ const trackAnalysers = new Map<string, AnalyserNode>();
 function getOrCreateTrackNodes(ctx: AudioContext, trackId: string) {
   let nodes = trackNodes.get(trackId);
   if (!nodes) {
+    const inputNode = ctx.createGain();
     const gainNode = ctx.createGain();
     const panner = ctx.createStereoPanner();
+    inputNode.connect(gainNode);
     gainNode.connect(panner);
     panner.connect(getMasterGainNode(ctx));
 
@@ -228,19 +315,26 @@ function getOrCreateTrackNodes(ctx: AudioContext, trackId: string) {
     panner.connect(analyser);
     trackAnalysers.set(trackId, analyser);
 
-    nodes = { gainNode, panner };
+    nodes = { inputNode, gainNode, panner };
     trackNodes.set(trackId, nodes);
   }
   return nodes;
 }
 
 /**
- * The per-track gain node that MIDI notes route into, so note previews and
- * playback share the track's volume/pan/effects chain (piano roll #26).
- * Returns undefined until the track has been part of a playback pass.
+ * The per-track input node before the track's effects chain and fader.
  */
 export function getTrackDestination(trackId: string): AudioNode | undefined {
-  return trackNodes.get(trackId)?.gainNode;
+  return trackNodes.get(trackId)?.inputNode;
+}
+
+/**
+ * Destination node for a specific instrument effect instance on a track.
+ * Routes into that effect's position in the track's effects chain (so
+ * downstream effects + track volume/pan/mute/solo all apply).
+ */
+export function getInstrumentDestination(trackId: string, effectId: string): AudioNode | undefined {
+  return instrumentNodes.get(effectId) ?? trackNodes.get(trackId)?.inputNode;
 }
 
 /**
@@ -254,12 +348,56 @@ export function getTrackLevel(trackId: string): number {
   return analyser ? rmsFromAnalyser(analyser) : 0;
 }
 
+// Tracks each drum machine's last known sequencerPlaying state so live mode
+// switches during playback seamlessly swap between step sequencer and piano roll.
+const prevDrumSequencerPlaying = new Map<string, boolean>();
+
+function syncDrumSequencerModeTransitions(tracks: Track[]): void {
+  const ctx = getAudioContext();
+  for (const track of tracks) {
+    for (const fx of track.effects ?? []) {
+      if (fx.type !== 'drumMachine') continue;
+      const prev = prevDrumSequencerPlaying.get(fx.id);
+      const next = fx.settings.sequencerPlaying;
+      prevDrumSequencerPlaying.set(fx.id, next);
+
+      if (!isPlaybackRunning || prev === undefined || prev === next) continue;
+
+      if (next) {
+        // Switched to Step Sequencer mode mid-playback: cancel queued piano roll notes
+        // and let the lookahead loop pick up on the next 16th-note boundary.
+        stopInstrumentEffectVoices(fx.id);
+      } else {
+        // Switched back to Piano Roll mode mid-playback: stop sequencer stepping
+        // and schedule remaining piano roll notes from the current playhead.
+        nextStepByEffectId.delete(fx.id);
+        if (fx.settings.enabled) {
+          const dest = getInstrumentDestination(track.id, fx.id);
+          if (dest) {
+            const bpm = useTransportStore.getState().bpm;
+            const currentBeats = computePlayheadBeats(bpm);
+            scheduleMidiForEffect(
+              ctx,
+              track,
+              fx,
+              useMidiStore.getState().notes,
+              currentBeats,
+              bpm,
+              dest,
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
 /**
  * Applies each track's volume/pan/mute/solo to its persistent audio node,
  * live - this runs on every track change (not just at playback start), so
  * dragging a slider or toggling mute/solo while something is already
  * playing takes effect immediately. Solo silences every non-soloed track.
- * Also updates compressor, gate, EQ, delay, and reverb settings for each track.
+ * Also updates effects and instrument routing for each track.
  */
 export function updateLiveTrackParams(tracks: Track[]): void {
   const ctx = getAudioContext();
@@ -267,6 +405,7 @@ export function updateLiveTrackParams(tracks: Track[]): void {
   const currentIds = new Set(tracks.map((t) => t.id));
   for (const [id, nodes] of trackNodes) {
     if (!currentIds.has(id)) {
+      nodes.inputNode.disconnect();
       nodes.gainNode.disconnect();
       nodes.panner.disconnect();
       trackNodes.delete(id);
@@ -283,19 +422,20 @@ export function updateLiveTrackParams(tracks: Track[]): void {
   const hasSoloed = tracks.some((t) => t.soloed);
 
   for (const track of tracks) {
-    const { gainNode, panner } = getOrCreateTrackNodes(ctx, track.id);
+    const { inputNode, gainNode, panner } = getOrCreateTrackNodes(ctx, track.id);
     const audible = hasSoloed ? track.soloed : !track.muted;
     gainNode.gain.value = audible ? track.volume : 0;
     panner.pan.value = track.pan;
 
-    // Disconnect existing connections to rebuild the effect chain
-    gainNode.disconnect();
+    // Disconnect track input and rebuild its effect chain into track fader (gainNode)
+    inputNode.disconnect();
 
-    const tailNode = connectEffectsChain(ctx, track.id, gainNode, track.effects ?? []);
+    const tailNode = connectEffectsChain(ctx, track.id, inputNode, track.effects ?? []);
 
-    // Connect to panner (final destination)
-    tailNode.connect(panner);
+    tailNode.connect(gainNode);
   }
+
+  syncDrumSequencerModeTransitions(tracks);
 }
 
 /**
@@ -402,7 +542,7 @@ export function schedulePlayback(
   updateLiveTrackParams(tracks);
 
   for (const track of tracks) {
-    const { gainNode } = getOrCreateTrackNodes(ctx, track.id);
+    const { inputNode } = getOrCreateTrackNodes(ctx, track.id);
 
     for (const clip of track.clips) {
       if (!clip.audioBufferId) continue;
@@ -433,15 +573,14 @@ export function schedulePlayback(
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      // Per-clip gain stage: source -> clipGainNode -> gainNode, so clip
-      // gain, mute, and fades all multiply before track gain. The envelope
-      // (fades) is scheduled on the node; the node dies with the source.
+      // Per-clip gain stage: source -> clipGainNode -> inputNode, so clip
+      // gain, mute, and fades all multiply before track effects and fader.
       const clipGainNode = ctx.createGain();
       const endCtxTime = when + duration;
       const startPosSecs = Math.max(0, playheadSecs - clipStartSecs);
       scheduleClipGainEnvelope(clipGainNode.gain, clip, when, endCtxTime, bpm, startPosSecs);
       source.connect(clipGainNode);
-      clipGainNode.connect(gainNode);
+      clipGainNode.connect(inputNode);
       source.start(when, offset, duration);
 
       const clipSources = activeClipGainNodes.get(clip.id) ?? [];
@@ -462,15 +601,122 @@ export function schedulePlayback(
     }
   }
 
-  // MIDI notes share the same beat clock and per-track gain nodes, so they
-  // are scheduled right after the audio clips and stay in sync with them.
-  scheduleMidiPlayback(ctx, tracks, useMidiStore.getState().notes, playheadBeats, bpm, (trackId) => {
-    const nodes = trackNodes.get(trackId);
-    return nodes?.gainNode;
+  // MIDI notes share the same beat clock and per-effect instrument nodes, so
+  // they are scheduled right after the audio clips and stay in sync with them.
+  scheduleMidiPlayback(ctx, tracks, useMidiStore.getState().notes, playheadBeats, bpm, (trackId, effectId) => {
+    return getInstrumentDestination(trackId, effectId);
   });
 }
 
+// Lookahead scheduler for drum machine step sequencers that have their
+// `sequencerPlaying` toggle turned ON. Synced directly to the transport's
+// audio-clock anchor so step hits stay sample-accurately locked to all tracks.
+const SEQUENCER_STEPS_PER_BEAT = 4; // 16th notes
+const SEQUENCER_LOOKAHEAD_SECS = 0.1;
+const SEQUENCER_INTERVAL_MS = 25;
+
+let isPlaybackRunning = false;
+let sequencerTimerId: number | null = null;
+const nextStepByEffectId = new Map<string, number>();
+
+function tickDrumSequencers(): void {
+  if (!isPlaybackRunning) return;
+  const ctx = getAudioContext();
+  const now = ctx.currentTime;
+  const windowEnd = now + SEQUENCER_LOOKAHEAD_SECS;
+  const bpm = useTransportStore.getState().bpm;
+  if (!Number.isFinite(bpm) || bpm <= 0) return;
+
+  const tracks = useTrackStore.getState().tracks;
+  const currentBeat = anchorBeats + ((now - anchorCtxTime) * bpm) / 60;
+  const activeEffectIds = new Set<string>();
+
+  for (const track of tracks) {
+    for (const fx of track.effects ?? []) {
+      if (fx.type !== 'drumMachine' || !fx.settings.enabled || !fx.settings.sequencerPlaying) {
+        continue;
+      }
+      activeEffectIds.add(fx.id);
+
+      const dest = getInstrumentDestination(track.id, fx.id);
+      if (!dest) continue;
+
+      if (fx.settings.drumKitId) {
+        preloadDrumKitById(ctx, fx.settings.drumKitId);
+      }
+
+      let nextStep = nextStepByEffectId.get(fx.id);
+      if (nextStep === undefined) {
+        nextStep = Math.max(0, Math.ceil(currentBeat * SEQUENCER_STEPS_PER_BEAT - 1e-6));
+      }
+
+      const stepCount = fx.settings.stepCount || 16;
+      const pattern = fx.settings.pattern;
+
+      // Schedule all steps falling inside [now, windowEnd)
+      for (let guard = 0; guard < 64; guard++) {
+        const stepBeat = nextStep / SEQUENCER_STEPS_PER_BEAT;
+        const stepCtxTime = anchorCtxTime + ((stepBeat - anchorBeats) * 60) / bpm;
+        if (stepCtxTime >= windowEnd) break;
+
+        // Skip stale steps if the browser throttled timers while backgrounded
+        if (stepCtxTime >= now - 0.05) {
+          const patternStep = ((nextStep % stepCount) + stepCount) % stepCount;
+          for (const [pitchStr, laneSteps] of Object.entries(pattern)) {
+            const velocity = laneSteps[patternStep];
+            if (velocity && velocity > 0) {
+              triggerDrumEffectHit(
+                ctx,
+                dest,
+                fx.id,
+                fx.settings,
+                Number(pitchStr),
+                velocity,
+                Math.max(now, stepCtxTime),
+              );
+            }
+          }
+        }
+        nextStep++;
+      }
+
+      nextStepByEffectId.set(fx.id, nextStep);
+    }
+  }
+
+  for (const id of [...nextStepByEffectId.keys()]) {
+    if (!activeEffectIds.has(id)) {
+      nextStepByEffectId.delete(id);
+    }
+  }
+}
+
+function startDrumSequencerLoop(startBeats: number): void {
+  stopDrumSequencerLoop();
+  const initialStep = Math.max(0, Math.ceil(startBeats * SEQUENCER_STEPS_PER_BEAT - 1e-6));
+  const tracks = useTrackStore.getState().tracks;
+  for (const track of tracks) {
+    for (const fx of track.effects ?? []) {
+      if (fx.type === 'drumMachine' && fx.settings.enabled && fx.settings.sequencerPlaying) {
+        nextStepByEffectId.set(fx.id, initialStep);
+      }
+    }
+  }
+  tickDrumSequencers();
+  sequencerTimerId = window.setInterval(tickDrumSequencers, SEQUENCER_INTERVAL_MS);
+}
+
+function stopDrumSequencerLoop(): void {
+  if (sequencerTimerId !== null) {
+    window.clearInterval(sequencerTimerId);
+    sequencerTimerId = null;
+  }
+  nextStepByEffectId.clear();
+}
+
 export function stopAllSources(): void {
+  isPlaybackRunning = false;
+  stopDrumSequencerLoop();
   for (const source of activeSources) {
     try {
       source.stop();
@@ -498,7 +744,9 @@ export function startPlaybackAt(tracks: Track[], beats: number, bpm: number): vo
   const ctx = getAudioContext();
   anchorCtxTime = ctx.currentTime;
   anchorBeats = beats;
+  isPlaybackRunning = true;
   schedulePlayback(tracks, beats, bpm);
+  startDrumSequencerLoop(beats);
 }
 
 /**

@@ -10,6 +10,10 @@ import NamControls from './NamControls';
 import EQControls from './EQControls';
 import ReverbControls from './ReverbControls';
 import DelayControls from './DelayControls';
+import BaseSynthControls from './BaseSynthControls';
+import MonarcControls from './MonarcControls';
+import FmSynthControls from './FmSynthControls';
+import DrumMachineControls from './DrumMachineControls';
 
 interface EffectsDialogProps {
   trackId?: string;
@@ -64,6 +68,15 @@ export default function EffectsDialog({
   const effects: EffectInstance[] = useMemo(
     () => (isMaster ? masterEffects : (trackEffects ?? [])),
     [isMaster, masterEffects, trackEffects],
+  );
+
+  const availableInstruments = useMemo(
+    () => (isMaster ? [] : AVAILABLE_EFFECTS.filter((fx) => fx.category === 'instrument')),
+    [isMaster],
+  );
+  const availableAudioEffects = useMemo(
+    () => AVAILABLE_EFFECTS.filter((fx) => fx.category === 'effect'),
+    [],
   );
 
   const [selectedEffectId, setSelectedEffectId] = useState<string | null>(
@@ -223,7 +236,24 @@ export default function EffectsDialog({
               </button>
               {isAddMenuOpen && (
                 <div className={styles.addMenu} role="menu" aria-label="Available effects">
-                  {AVAILABLE_EFFECTS.map((fx) => (
+                  {availableInstruments.length > 0 && (
+                    <>
+                      <div className={styles.addMenuSection} role="presentation">Instruments</div>
+                      {availableInstruments.map((fx) => (
+                        <button
+                          key={fx.type}
+                          type="button"
+                          role="menuitem"
+                          className={styles.addMenuItem}
+                          onClick={() => handleAddEffect(fx.type)}
+                        >
+                          {fx.label}
+                        </button>
+                      ))}
+                      <div className={styles.addMenuSection} role="presentation">Effects</div>
+                    </>
+                  )}
+                  {availableAudioEffects.map((fx) => (
                     <button
                       key={fx.type}
                       type="button"
@@ -300,7 +330,7 @@ export default function EffectsDialog({
         <div className={styles.rightPane}>
           {!selectedEffect && (
             <div className={styles.placeholder}>
-              Click &ldquo;+ Add&rdquo; to add an effect to this channel.
+              Click &ldquo;+ Add&rdquo; to add an effect or instrument to this channel.
             </div>
           )}
           {selectedEffect?.type === 'compressor' && (
@@ -320,6 +350,18 @@ export default function EffectsDialog({
           )}
           {selectedEffect?.type === 'reverb' && (
             <ReverbControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
+          {selectedEffect?.type === 'baseSynth' && (
+            <BaseSynthControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
+          {selectedEffect?.type === 'monarc' && (
+            <MonarcControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
+          {selectedEffect?.type === 'fmSynth' && (
+            <FmSynthControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
+          )}
+          {selectedEffect?.type === 'drumMachine' && (
+            <DrumMachineControls key={selectedEffect.id} target={resolvedTarget} effectId={selectedEffect.id} />
           )}
         </div>
       </div>

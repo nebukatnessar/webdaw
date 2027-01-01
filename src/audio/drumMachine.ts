@@ -69,6 +69,7 @@ export class DrumMachineEngine {
   private readonly params: Record<DrumVoiceId, DrumVoiceParams>;
   private readonly live: Hit[] = [];
   private readonly sampleHits: SampleHit[] = [];
+  private readonly pendingTimers = new Set<number>();
 
   constructor({ context, destination }: DrumEngineOptions, params?: Partial<Record<DrumVoiceId, Partial<DrumVoiceParams>>>) {
     this.context = context;
@@ -93,12 +94,12 @@ export class DrumMachineEngine {
   async trigger(voice: DrumVoiceId, velocity = 1, when?: number): Promise<void> {
     const ctx = this.context;
     await ensureDrumWorkletRegistered(ctx);
-    if (voice === 'hihat') this.choke('hihat');
 
-    const node = new AudioWorkletNode(ctx, PROCESSOR_NAME, { outputChannelCount: [1] });
-    node.connect(this.destination);
-    const p = this.params[voice];
-    const send = () => {
+    const startHit = () => {
+      if (voice === 'hihat') this.choke('hihat');
+      const node = new AudioWorkletNode(ctx, PROCESSOR_NAME, { outputChannelCount: [1] });
+      node.connect(this.destination);
+      const p = this.params[voice];
       node.port.postMessage({
         type: 'trigger',
         voice,
@@ -107,39 +108,50 @@ export class DrumMachineEngine {
         decay: p.decay,
         tone: p.tone,
       });
-    };
-    const delayMs = when !== undefined ? Math.max(0, (when - ctx.currentTime) * 1000) : 0;
-    if (delayMs > 0) window.setTimeout(send, delayMs);
-    else send();
 
-    const hit: Hit = { node, voice };
-    this.live.push(hit);
-    // Safety cleanup once the voice has certainly decayed (max decay 2s).
-    window.setTimeout(() => {
-      try { node.disconnect(); } catch { /* already torn down */ }
-      const idx = this.live.indexOf(hit);
-      if (idx !== -1) this.live.splice(idx, 1);
-    }, delayMs + (p.decay + 0.5) * 1000);
+      const hit: Hit = { node, voice };
+      this.live.push(hit);
+      // Safety cleanup once the voice has certainly decayed (max decay 2s).
+      const cleanupTimer = window.setTimeout(() => {
+        this.pendingTimers.delete(cleanupTimer);
+        try { node.disconnect(); } catch { /* already torn down */ }
+        const idx = this.live.indexOf(hit);
+        if (idx !== -1) this.live.splice(idx, 1);
+      }, (p.decay + 0.5) * 1000);
+      this.pendingTimers.add(cleanupTimer);
+    };
+
+    const delayMs = when !== undefined ? Math.max(0, (when - ctx.currentTime) * 1000) : 0;
+    if (delayMs > 0) {
+      const timer = window.setTimeout(() => {
+        this.pendingTimers.delete(timer);
+        startHit();
+      }, delayMs);
+      this.pendingTimers.add(timer);
+    } else {
+      startHit();
+    }
   }
 
   /**
    * Trigger a bundled sample one-shot (task #196). Playback runs through an
    * AudioBufferSourceNode into a per-lane gain node, so per-lane gain and
    * tuning (playbackRate detune) apply; `when` gives sample-accurate timing.
-   * Lanes sharing a chokeGroup stop each other's ringing hits immediately
+   * Lanes sharing a chokeGroup stop each other's ringing hits at `when`
    * (e.g. a closed hat cuts an open hat).
    */
   triggerSample(lane: DrumKitLane, buffer: AudioBuffer, velocity = 1, when?: number): void {
     const ctx = this.context;
     this.resume();
-    if (lane.chokeGroup) this.chokeGroup(lane.chokeGroup);
 
     const whenSecs = when ?? ctx.currentTime;
+    if (lane.chokeGroup) this.chokeGroup(lane.chokeGroup, whenSecs);
+
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.playbackRate.value = Math.pow(2, lane.tune / 12);
+    source.playbackRate.value = Math.pow(2, (lane.tune ?? 0) / 12);
     const gain = ctx.createGain();
-    gain.gain.value = lane.gain * Math.min(1, Math.max(0, velocity));
+    gain.gain.value = (lane.gain ?? 1) * Math.min(1, Math.max(0, velocity));
     source.connect(gain);
     gain.connect(this.destination);
     source.start(whenSecs);
@@ -153,11 +165,16 @@ export class DrumMachineEngine {
     };
   }
 
-  /** Immediately stop all ringing sample hits in a choke group. */
-  chokeGroup(group: string): void {
+  /** Stop all ringing sample hits in a choke group (optionally scheduled at `when`). */
+  chokeGroup(group: string, when?: number): void {
     for (const hit of [...this.sampleHits]) {
       if (hit.chokeGroup === group) {
-        try { hit.source.stop(); } catch { /* already stopped */ }
+        try {
+          if (when !== undefined) hit.source.stop(when);
+          else hit.source.stop();
+        } catch {
+          /* already stopped */
+        }
       }
     }
   }
@@ -175,11 +192,21 @@ export class DrumMachineEngine {
     this.params[voice] = { ...this.params[voice], [name]: value };
   }
 
+  setAllVoiceParams(params: Record<DrumVoiceId, DrumVoiceParams>): void {
+    this.params.kick = { ...DEFAULT_DRUM_PARAMS.kick, ...params.kick };
+    this.params.snare = { ...DEFAULT_DRUM_PARAMS.snare, ...params.snare };
+    this.params.hihat = { ...DEFAULT_DRUM_PARAMS.hihat, ...params.hihat };
+  }
+
   getVoiceParams(voice: DrumVoiceId): DrumVoiceParams {
     return { ...this.params[voice] };
   }
 
   allNotesOff(): void {
+    for (const timer of this.pendingTimers) {
+      window.clearTimeout(timer);
+    }
+    this.pendingTimers.clear();
     for (const voice of DRUM_VOICE_IDS) this.choke(voice);
     for (const hit of [...this.sampleHits]) {
       try { hit.source.stop(); } catch { /* already stopped */ }
