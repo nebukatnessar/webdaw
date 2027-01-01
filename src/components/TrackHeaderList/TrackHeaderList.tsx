@@ -411,6 +411,22 @@ export default function TrackHeaderList({ scrollRef, onScroll, onOpenPianoRoll }
                       <div className={styles.menuSeparator} />
                       <button
                         type="button"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          const { selectionStart, selectionEnd, playheadBeats, isSnapEnabled, gridDivisionBeats } = useTransportStore.getState();
+                          const hasSelection = selectionStart !== null && selectionEnd !== null && selectionEnd > selectionStart;
+                          const startBeat = hasSelection
+                            ? selectionStart
+                            : (isSnapEnabled ? Math.round(playheadBeats / gridDivisionBeats) * gridDivisionBeats : playheadBeats);
+                          const durationBeats = hasSelection ? selectionEnd - selectionStart : BEATS_PER_BAR;
+                          useTrackStore.getState().createMidiClip(track.id, startBeat, durationBeats);
+                        }}
+                        title="Insert a MIDI item on this track at the time selection"
+                      >
+                        Insert MIDI item
+                      </button>
+                      <button
+                        type="button"
                         className={styles.menuDanger}
                         onClick={() => {
                           setOpenMenu(null);

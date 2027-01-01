@@ -14,13 +14,14 @@ import { useMidiStore } from '../../store/midiStore';
 interface Props {
   scrollRef: RefObject<HTMLDivElement | null>;
   onScroll: (e: React.UIEvent<HTMLDivElement>) => void;
+  onOpenMidiClip?: (clipId: string, trackId: string) => void;
 }
 
 // How close (in px) the playhead can get to the visible edge before the
 // arrange view auto-scrolls to keep it in view during playback.
 const AUTO_SCROLL_MARGIN = 60;
 
-export default function ArrangeView({ scrollRef, onScroll }: Props) {
+export default function ArrangeView({ scrollRef, onScroll, onOpenMidiClip }: Props) {
   const tracks = useTrackStore((s: TrackState) => s.tracks);
   const midiNotes = useMidiStore((s) => s.notes);
   const addClip = useTrackStore((s: TrackState) => s.addClipToTrack);
@@ -343,6 +344,7 @@ export default function ArrangeView({ scrollRef, onScroll }: Props) {
                           : clip.takeNumber === activeTakeNumbers.get(clip.takeGroupId)
                       ) : false}
                       isComped={!!clip.comped}
+                      onOpenMidiClip={onOpenMidiClip}
                     />
                   ))}
                 </div>

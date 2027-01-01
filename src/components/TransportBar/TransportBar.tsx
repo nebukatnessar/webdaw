@@ -4,6 +4,7 @@ import { useTransportStore } from '../../store/transportStore';
 import { useTrackStore } from '../../store/trackStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useRecordingStore } from '../../store/recordingStore';
+import { BEATS_PER_BAR } from '../../constants';
 import * as engine from '../../audio/engine';
 import * as recording from '../../audio/recording';
 import { detectTempoForClips } from '../../audio/tempoDetector';
@@ -22,8 +23,11 @@ export default function TransportBar({ onTogglePianoRoll, pianoRollActive = fals
   const { bpm, isPlaying, playheadBeats, isRepeat, isSnapEnabled, gridDivisionBeats, zoomLevel, selectionStart, selectionEnd, masterVolume, setBpm, play, pause, stop, setPlayheadBeats, toggleRepeat, toggleSnap, setGridDivisionBeats } =
     useTransportStore();
   const tracks = useTrackStore((s) => s.tracks);
+  const activeTrackId = useTrackStore((s) => s.activeTrackId);
+  const selectedTrackIds = useTrackStore((s) => s.selectedTrackIds);
   const addTrack = useTrackStore((s) => s.addTrack);
   const addClip = useTrackStore((s) => s.addClip);
+  const createMidiClip = useTrackStore((s) => s.createMidiClip);
   const addRecordedTakes = useTrackStore((s) => s.addRecordedTakes);
 
   const projectStore = useProjectStore();
@@ -659,11 +663,29 @@ export default function TransportBar({ onTogglePianoRoll, pianoRollActive = fals
         </button>
 
         <button
+          className={styles.btn}
+          disabled={tracks.length === 0}
+          onClick={() => {
+            const targetTrackId = activeTrackId ?? selectedTrackIds[0] ?? tracks[0]?.id;
+            if (!targetTrackId) return;
+            const hasSelection = selectionStart !== null && selectionEnd !== null && selectionEnd > selectionStart;
+            const startBeat = hasSelection
+              ? selectionStart
+              : (isSnapEnabled ? Math.round(playheadBeats / gridDivisionBeats) * gridDivisionBeats : playheadBeats);
+            const durationBeats = hasSelection ? selectionEnd - selectionStart : BEATS_PER_BAR;
+            createMidiClip(targetTrackId, startBeat, durationBeats);
+          }}
+          title="Insert a MIDI item on the active track at the time selection (or 1 bar at the playhead)"
+        >
+          + MIDI Item
+        </button>
+
+        <button
           className={styles.btn + ' ' + (pianoRollActive ? styles.active : '')}
           onClick={onTogglePianoRoll}
           disabled={!onTogglePianoRoll}
           aria-label="Toggle piano roll"
-          title="Toggle the MIDI piano roll editor (double-click a track header to jump straight to its notes)"
+          title="Toggle the MIDI piano roll editor (or double-click a MIDI item)"
         >
           🎹 Piano Roll
         </button>

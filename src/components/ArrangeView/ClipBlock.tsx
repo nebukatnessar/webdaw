@@ -6,6 +6,7 @@ import { usePixelsPerBeat } from '../../store/transportStore';
 import { useTransportStore } from '../../store/transportStore';
 import { useTrackStore } from '../../store/trackStore';
 import { TAKE_LANE_HEIGHT } from '../../audio/takes';
+import MidiMiniRoll from './MidiMiniRoll';
 import styles from './ClipBlock.module.css';
 
 interface Props {
@@ -13,6 +14,7 @@ interface Props {
   showTakeLanes?: boolean;
   isActiveTake?: boolean;
   isComped?: boolean;
+  onOpenMidiClip?: (clipId: string, trackId: string) => void;
 }
 
 // Minimum clip length in beats (matches the constant in trackStore.ts)
@@ -27,7 +29,8 @@ const DRAG_THRESHOLD = 4;
 // width regardless, so the cap only limits resolution of very zoomed-out clips.
 const MAX_CANVAS_WIDTH = 8192;
 
-export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = false, isComped = false }: Props) {
+export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = false, isComped = false, onOpenMidiClip }: Props) {
+  const isMidiClip = clip.kind === 'midi';
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pixelsPerBeat = usePixelsPerBeat();
   const bpm = useTransportStore((s) => s.bpm);
@@ -428,6 +431,7 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
   const fadeOutPx = effectiveDurationBeats > 0 ? (effectiveFadeOut / effectiveDurationBeats) * effectiveWidth : 0;
 
   useEffect(() => {
+    if (isMidiClip) return;
     const canvas = canvasRef.current;
     const bufferId = clip.audioBufferId;
     if (!canvas || !bufferId) return;
@@ -473,11 +477,13 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
       if (drawIfReady()) window.clearInterval(timer);
     }, 200);
     return () => window.clearInterval(timer);
-  }, [clip.audioBufferId, clip.clipGain, clip.fadeInType, clip.fadeOutType, effectiveFadeIn, effectiveFadeOut, effectiveWidth, effectiveBufferOffsetBeats, effectiveDurationBeats, bpm, isTrimming, isSlipping]);
+  }, [isMidiClip, clip.audioBufferId, clip.clipGain, clip.fadeInType, clip.fadeOutType, effectiveFadeIn, effectiveFadeOut, effectiveWidth, effectiveBufferOffsetBeats, effectiveDurationBeats, bpm, isTrimming, isSlipping]);
 
   return (
     <div
-      className={`${styles.clip} ${isSelected ? styles.selected : ''} ${clip.muted ? styles.muted : ''} ${isActiveTake ? styles.takeActive : ''} ${isComped ? styles.takeComped : ''}`} data-clip
+      className={`${styles.clip} ${isSelected ? styles.selected : ''} ${clip.muted ? styles.muted : ''} ${isActiveTake ? styles.takeActive : ''} ${isComped ? styles.takeComped : ''}`}
+      data-clip
+      data-clip-kind={isMidiClip ? 'midi' : 'audio'}
       style={{ 
         left: effectiveStartBeat * pixelsPerBeat, 
         width: effectiveWidth, 
@@ -486,12 +492,17 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
         background: clip.color,
         cursor: isSlipping ? 'ew-resize' : undefined
       }}
+      title={isMidiClip ? `${clip.name} — double-click to edit in Piano Roll` : undefined}
       draggable={!isTrimming && !isFading && !isSlipping}
       onDragStart={isTrimming || isFading || isSlipping ? undefined : handleDragStart}
       onPointerDown={handlePointerDown}
       onPointerMove={isTrimming ? handleTrimMove : isSlipping ? handleSlipMove : handlePointerMove}
       onPointerUp={isTrimming ? handleTrimEnd : isSlipping ? handleSlipEnd : handlePointerUp}
       onPointerLeave={isTrimming ? handleTrimEnd : isSlipping ? handleSlipEnd : undefined}
+      onDoubleClick={isMidiClip ? (e) => {
+        e.stopPropagation();
+        onOpenMidiClip?.(clip.id, clip.trackId);
+      } : undefined}
     >
       {/* Left trim handle */}
       <div
@@ -506,28 +517,40 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
       />
       
       {/* Fade handles: ride the end of each fade (the corner when unset) */}
-      <div
-        className={`${styles.fadeHandle} ${effectiveFadeIn > 0 ? styles.fadeVisible : ''}`}
-        style={{ left: fadeInPx }}
-        onPointerDown={(e) => handleFadeStart(e, 'in')}
-        onPointerMove={handleFadeMove}
-        onPointerUp={handleFadeEnd}
-        onDoubleClick={(e) => handleFadeTypeCycle(e, 'in')}
-        title={`Fade in (${fadeInCurve}) - double-click to change shape`}
-      />
-      <div
-        className={`${styles.fadeHandle} ${effectiveFadeOut > 0 ? styles.fadeVisible : ''}`}
-        style={{ left: effectiveWidth - fadeOutPx }}
-        onPointerDown={(e) => handleFadeStart(e, 'out')}
-        onPointerMove={handleFadeMove}
-        onPointerUp={handleFadeEnd}
-        onDoubleClick={(e) => handleFadeTypeCycle(e, 'out')}
-        title={`Fade out (${fadeOutCurve}) - double-click to change shape`}
-      />
+      {!isMidiClip && (
+        <>
+          <div
+            className={`${styles.fadeHandle} ${effectiveFadeIn > 0 ? styles.fadeVisible : ''}`}
+            style={{ left: fadeInPx }}
+            onPointerDown={(e) => handleFadeStart(e, 'in')}
+            onPointerMove={handleFadeMove}
+            onPointerUp={handleFadeEnd}
+            onDoubleClick={(e) => handleFadeTypeCycle(e, 'in')}
+            title={`Fade in (${fadeInCurve}) - double-click to change shape`}
+          />
+          <div
+            className={`${styles.fadeHandle} ${effectiveFadeOut > 0 ? styles.fadeVisible : ''}`}
+            style={{ left: effectiveWidth - fadeOutPx }}
+            onPointerDown={(e) => handleFadeStart(e, 'out')}
+            onPointerMove={handleFadeMove}
+            onPointerUp={handleFadeEnd}
+            onDoubleClick={(e) => handleFadeTypeCycle(e, 'out')}
+            title={`Fade out (${fadeOutCurve}) - double-click to change shape`}
+          />
+        </>
+      )}
       
       <span className={styles.name}>{clip.takeNumber === undefined ? clip.name : `Take ${clip.takeNumber}`}</span>
-      <canvas ref={canvasRef} className={styles.canvas} width={Math.min(effectiveWidth, MAX_CANVAS_WIDTH)} height={40} />
-      {clip.clipGain !== undefined && clipGainDb !== 0 && (
+      {isMidiClip ? (
+        <MidiMiniRoll
+          notes={clip.midiNotes ?? []}
+          color="rgba(255, 255, 255, 0.9)"
+          clipDurationBeats={effectiveDurationBeats}
+        />
+      ) : (
+        <canvas ref={canvasRef} className={styles.canvas} width={Math.min(effectiveWidth, MAX_CANVAS_WIDTH)} height={40} />
+      )}
+      {!isMidiClip && clip.clipGain !== undefined && clipGainDb !== 0 && (
         <span className={styles.gainBadge}>
           {clipGainDb > 0 ? '+' + clipGainDb + 'dB' : clipGainDb + 'dB'}
         </span>

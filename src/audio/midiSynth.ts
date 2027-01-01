@@ -357,6 +357,30 @@ export function stopInstrumentEffectVoices(effectId: string): void {
 }
 
 /**
+ * Collects all audible MIDI notes for `track` in timeline-beat coordinates:
+ * both notes stored inside non-muted MIDI clips (offset by `clip.startBeat`
+ * and clamped to `clip.durationBeats`) and any legacy track-level notes.
+ */
+export function collectTrackMidiNotes(track: Track, legacyNotes: MidiNote[]): MidiNote[] {
+  const result: MidiNote[] = legacyNotes.filter((n) => n.trackId === track.id);
+  for (const clip of track.clips) {
+    if (clip.kind !== 'midi' || clip.muted || !clip.midiNotes?.length) continue;
+    for (const n of clip.midiNotes) {
+      if (n.startBeat >= clip.durationBeats) continue;
+      const clippedDuration = Math.min(n.durationBeats, clip.durationBeats - n.startBeat);
+      if (clippedDuration <= 0) continue;
+      result.push({
+        ...n,
+        trackId: track.id,
+        startBeat: clip.startBeat + n.startBeat,
+        durationBeats: clippedDuration,
+      });
+    }
+  }
+  return result;
+}
+
+/**
  * Schedule remaining piano roll notes for a single instrument effect from
  * `playheadBeats` (used when toggling a drum machine back to piano roll mode
  * while transport is already playing).
@@ -374,8 +398,7 @@ export function scheduleMidiForEffect(
   const beatsToSecs = 60 / bpm;
   const playheadSecs = playheadBeats * beatsToSecs;
 
-  const trackNotes = notes
-    .filter((n) => n.trackId === track.id)
+  const trackNotes = collectTrackMidiNotes(track, notes)
     .sort((a, b) => a.startBeat - b.startBeat);
 
   if (effect.type === 'drumMachine' && effect.settings.drumKitId) {
@@ -415,10 +438,9 @@ export function scheduleMidiPlayback(
   const beatsToSecs = 60 / bpm;
   const playheadSecs = playheadBeats * beatsToSecs;
 
-  // Sort by start so notes sound in timeline order (relevant for monophonic Monarc).
-  const ordered = [...notes].sort((a, b) => a.startBeat - b.startBeat);
   const trackMap = new Map(tracks.map((t) => [t.id, t]));
   const listeningByTrack = new Map<string, InstrumentEffectInstance[]>();
+  const allNotes: MidiNote[] = [];
 
   for (const track of tracks) {
     const listening = getListeningInstrumentEffects(track);
@@ -429,8 +451,12 @@ export function scheduleMidiPlayback(
           preloadDrumKitById(ctx, fx.settings.drumKitId);
         }
       }
+      allNotes.push(...collectTrackMidiNotes(track, notes));
     }
   }
+
+  // Sort by start so notes sound in timeline order (relevant for monophonic Monarc).
+  const ordered = allNotes.sort((a, b) => a.startBeat - b.startBeat);
 
   for (const note of ordered) {
     const track = trackMap.get(note.trackId);
@@ -473,8 +499,9 @@ export function renderMidiToOfflineContext(
   const beatsToSecs = 60 / bpm;
   const chains = new Map<string, { gain: GainNode; panner: StereoPannerNode }>();
   const hasSoloed = tracks.some((t) => t.soloed);
+  const allNotes = tracks.flatMap((track) => collectTrackMidiNotes(track, notes));
 
-  for (const note of notes) {
+  for (const note of allNotes) {
     const track = tracks.find((t) => t.id === note.trackId);
     if (!track) continue;
     if (track.muted || (hasSoloed && !track.soloed)) continue;

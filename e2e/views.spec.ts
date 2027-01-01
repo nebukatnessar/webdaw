@@ -137,4 +137,52 @@ test.describe('Instrument effects, piano roll, and drum machine step sequencer',
     await page.getByRole('button', { name: 'Toggle piano roll' }).click();
     await expect(page.getByLabel('Active track instruments')).toContainText('Drum Machine');
   });
+
+  test('always keeps a track selected when tracks exist', async ({ page }) => {
+    const trackList = page.getByRole('listbox', { name: 'Track list' });
+    const track1 = trackList.getByRole('option', { name: 'Track Track 1' });
+    await expect(track1).toHaveAttribute('aria-selected', 'true');
+
+    // Ctrl+clicking the sole selected track must not leave zero tracks selected
+    await track1.click({ modifiers: ['Control'] });
+    await expect(track1).toHaveAttribute('aria-selected', 'true');
+
+    // Add Track 2, select it, and remove it — Track 1 must remain/become selected
+    await page.getByRole('button', { name: '+ Track' }).click();
+    const track2 = trackList.getByRole('option', { name: 'Track Track 2' });
+    await track2.getByText('Track 2').click();
+    await expect(track2).toHaveAttribute('aria-selected', 'true');
+
+    await track2.getByRole('button', { name: 'Track options for Track 2' }).click();
+    await page.getByRole('button', { name: 'Remove selected tracks' }).click();
+    await expect(track2).toBeHidden();
+    await expect(track1).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('creates a MIDI item at the time selection and opens Piano Roll for that item on double-click', async ({ page }) => {
+    // Drag a time selection on the ruler (e.g. from bar 2 to bar 3)
+    const ruler = page.locator('[class*="ruler"]').first();
+    const box = await ruler.boundingBox();
+    expect(box).not.toBeNull();
+    // Default zoom: 1 bar = 4 beats * 20 px/beat = 80px. Drag from x=80 (beat 4) to x=160 (beat 8).
+    await page.mouse.move(box!.x + 80, box!.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 160, box!.y + 10, { steps: 5 });
+    await page.mouse.up();
+
+    await page.getByRole('button', { name: '+ MIDI Item' }).click();
+
+    const midiClip = page.locator('[data-clip][data-clip-kind="midi"]');
+    await expect(midiClip).toHaveCount(1);
+
+    // Double-click the MIDI item to open the Piano Roll scoped to that item
+    await midiClip.dblclick();
+    await expect(page.getByLabel('Active MIDI item')).toBeVisible();
+    await expect(page.getByLabel('Active MIDI item')).toContainText('MIDI');
+
+    // Return to Arrange view via Back to Arrange button
+    await page.getByRole('button', { name: 'Back to Arrange' }).click();
+    await expect(page.getByRole('listbox', { name: 'Track list' })).toBeVisible();
+    await expect(midiClip).toHaveCount(1);
+  });
 });

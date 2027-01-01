@@ -1,6 +1,6 @@
 // Track Store with undo/redo functionality
 import { create } from 'zustand';
-import { Track, Clip, FadeType, EffectInstance, EffectType } from '../types/daw';
+import { Track, Clip, FadeType, EffectInstance, EffectType, MidiNote } from '../types/daw';
 import { generateClipId } from '../utils/idGenerator';
 import { groupTakes } from '../audio/takes';
 import { createEffectInstance } from '../audio/effects';
@@ -94,6 +94,14 @@ export interface TrackState {
   removeTrackEffect: (trackId: string, effectId: string) => void;
   updateTrackEffect: (trackId: string, effectId: string, settings: EffectInstance['settings']) => void;
   reorderTrackEffects: (trackId: string, fromIndex: number, toIndex: number) => void;
+
+  // MIDI item (clip) creation and note editing
+  createMidiClip: (trackId: string, startBeat: number, durationBeats: number, name?: string) => string | null;
+  addMidiNoteToClip: (trackId: string, clipId: string, note: Omit<MidiNote, 'id' | 'trackId'>) => string;
+  updateMidiNoteInClip: (trackId: string, clipId: string, noteId: string, updates: Partial<Omit<MidiNote, 'id' | 'trackId'>>) => void;
+  removeMidiNotesFromClip: (trackId: string, clipId: string, noteIds: string[]) => void;
+  moveMidiNotesInClip: (trackId: string, clipId: string, noteIds: string[], deltaBeats: number, deltaPitch: number) => void;
+  resizeMidiNoteInClip: (trackId: string, clipId: string, noteId: string, durationBeats: number) => void;
 }
 
 // Clip gain adjustment bounds (issue #147). Values live on each clip as linear
@@ -122,6 +130,69 @@ const getSelectedClips = (tracks: Track[], selectedClipIds: string[]): { clip: C
   }
   return selectedClips;
 };
+
+// Invariant: whenever tracks exist, at least one track is selected and activeTrackId
+// points to an existing track. When no tracks exist, selection is empty.
+function ensureTrackSelection(
+  tracks: Track[],
+  selectedTrackIds: string[],
+  activeTrackId: string | null,
+): { selectedTrackIds: string[]; activeTrackId: string | null } {
+  if (tracks.length === 0) {
+    return { selectedTrackIds: [], activeTrackId: null };
+  }
+  const validIds = new Set(tracks.map((t) => t.id));
+  const nextSelected = selectedTrackIds.filter((id) => validIds.has(id));
+  const nextActive = activeTrackId && validIds.has(activeTrackId)
+    ? activeTrackId
+    : nextSelected[0] ?? tracks[0].id;
+  if (nextSelected.length === 0) {
+    return { selectedTrackIds: [nextActive], activeTrackId: nextActive };
+  }
+  return { selectedTrackIds: nextSelected, activeTrackId: nextActive };
+}
+
+function cloneClipMidiNotes(clip: Clip, trackId: string): MidiNote[] | undefined {
+  if (!clip.midiNotes) return undefined;
+  return clip.midiNotes.map((n) => ({
+    ...n,
+    id: crypto.randomUUID(),
+    trackId,
+  }));
+}
+
+function splitMidiNotesAtOffset(
+  notes: MidiNote[] | undefined,
+  splitOffset: number,
+  trackId: string,
+): { left: MidiNote[]; right: MidiNote[] } {
+  if (!notes || notes.length === 0) return { left: [], right: [] };
+  const left: MidiNote[] = [];
+  const right: MidiNote[] = [];
+  for (const n of notes) {
+    const noteEnd = n.startBeat + n.durationBeats;
+    if (n.startBeat < splitOffset) {
+      left.push({
+        ...n,
+        durationBeats: Math.min(n.durationBeats, splitOffset - n.startBeat),
+      });
+    }
+    if (noteEnd > splitOffset) {
+      const rightStart = Math.max(0, n.startBeat - splitOffset);
+      const rightDur = noteEnd - Math.max(n.startBeat, splitOffset);
+      if (rightDur > 0) {
+        right.push({
+          ...n,
+          id: crypto.randomUUID(),
+          trackId,
+          startBeat: rightStart,
+          durationBeats: rightDur,
+        });
+      }
+    }
+  }
+  return { left, right };
+}
 
 export const useTrackStore = create<TrackState>((set) => ({
   tracks: [],
@@ -201,10 +272,10 @@ export const useTrackStore = create<TrackState>((set) => ({
   },
 
   setTracks: (tracks) => {
+    const selection = ensureTrackSelection(tracks, [], null);
     set({
       tracks,
-      selectedTrackIds: [],
-      activeTrackId: null,
+      ...selection,
       selectedClipIds: [],
       undoStack: [],
       redoStack: [],
@@ -223,17 +294,33 @@ export const useTrackStore = create<TrackState>((set) => ({
   },
 
   removeTrack: (trackId) => {
-    set((state) => ({
-      tracks: state.tracks.filter((t) => t.id !== trackId),
-      selectedTrackIds: state.selectedTrackIds.filter((id) => id !== trackId),
-      activeTrackId: state.activeTrackId === trackId ? null : state.activeTrackId,
-      undoStack: [...state.undoStack, state.tracks],
-      redoStack: [],
-    }));
+    set((state) => {
+      const newTracks = state.tracks.filter((t) => t.id !== trackId);
+      const selection = ensureTrackSelection(
+        newTracks,
+        state.selectedTrackIds.filter((id) => id !== trackId),
+        state.activeTrackId === trackId ? null : state.activeTrackId,
+      );
+      return {
+        tracks: newTracks,
+        ...selection,
+        undoStack: [...state.undoStack, state.tracks],
+        redoStack: [],
+      };
+    });
   },
 
   setActiveTrack: (trackId) => {
-    set({ activeTrackId: trackId });
+    set((state) => {
+      if (state.tracks.length === 0) return { activeTrackId: null, selectedTrackIds: [] };
+      if (!trackId) return state;
+      return {
+        activeTrackId: trackId,
+        selectedTrackIds: state.selectedTrackIds.includes(trackId)
+          ? state.selectedTrackIds
+          : [trackId],
+      };
+    });
   },
 
   selectTrack: (trackId, mode) => {
@@ -242,20 +329,30 @@ export const useTrackStore = create<TrackState>((set) => ({
         return { selectedTrackIds: [trackId], activeTrackId: trackId };
       }
       if (mode === 'toggle') {
+        if (state.selectedTrackIds.includes(trackId)) {
+          // Never deselect the last remaining track
+          if (state.selectedTrackIds.length <= 1) return state;
+          const remaining = state.selectedTrackIds.filter((id) => id !== trackId);
+          return {
+            selectedTrackIds: remaining,
+            activeTrackId: state.activeTrackId === trackId ? remaining[0] : state.activeTrackId,
+          };
+        }
         return {
-          selectedTrackIds: state.selectedTrackIds.includes(trackId)
-            ? state.selectedTrackIds.filter((id) => id !== trackId)
-            : [...state.selectedTrackIds, trackId],
+          selectedTrackIds: [...state.selectedTrackIds, trackId],
+          activeTrackId: state.activeTrackId ?? trackId,
         };
       }
-      if (mode === 'range' && state.activeTrackId) {
-        const anchor = state.tracks.findIndex((track) => track.id === state.activeTrackId);
+      if (mode === 'range') {
+        const anchorId = state.activeTrackId ?? state.selectedTrackIds[0] ?? state.tracks[0]?.id;
+        const anchor = anchorId ? state.tracks.findIndex((track) => track.id === anchorId) : -1;
         const target = state.tracks.findIndex((track) => track.id === trackId);
         if (anchor !== -1 && target !== -1) {
           return {
             selectedTrackIds: state.tracks
               .slice(Math.min(anchor, target), Math.max(anchor, target) + 1)
               .map((track) => track.id),
+            activeTrackId: anchorId,
           };
         }
       }
@@ -263,14 +360,24 @@ export const useTrackStore = create<TrackState>((set) => ({
         selectedTrackIds: state.selectedTrackIds.includes(trackId)
           ? state.selectedTrackIds
           : [...state.selectedTrackIds, trackId],
+        activeTrackId: state.activeTrackId ?? trackId,
       };
     });
   },
 
   deselectTrack: (trackId) => {
-    set((state) => ({
-      selectedTrackIds: state.selectedTrackIds.filter((id) => id !== trackId),
-    }));
+    set((state) => {
+      if (state.selectedTrackIds.length <= 1 && state.selectedTrackIds.includes(trackId)) {
+        return state;
+      }
+      const remaining = state.selectedTrackIds.filter((id) => id !== trackId);
+      const selection = ensureTrackSelection(
+        state.tracks,
+        remaining,
+        state.activeTrackId === trackId ? null : state.activeTrackId,
+      );
+      return selection;
+    });
   },
 
   selectOnlyTrack: (trackId) => {
@@ -281,15 +388,24 @@ export const useTrackStore = create<TrackState>((set) => ({
   },
 
   toggleTrackSelection: (trackId) => {
-    set((state) => ({
-      selectedTrackIds: state.selectedTrackIds.includes(trackId)
-        ? state.selectedTrackIds.filter((id) => id !== trackId)
-        : [...state.selectedTrackIds, trackId],
-    }));
+    set((state) => {
+      if (state.selectedTrackIds.includes(trackId)) {
+        if (state.selectedTrackIds.length <= 1) return state;
+        const remaining = state.selectedTrackIds.filter((id) => id !== trackId);
+        return {
+          selectedTrackIds: remaining,
+          activeTrackId: state.activeTrackId === trackId ? remaining[0] : state.activeTrackId,
+        };
+      }
+      return {
+        selectedTrackIds: [...state.selectedTrackIds, trackId],
+        activeTrackId: state.activeTrackId ?? trackId,
+      };
+    });
   },
 
   clearSelectedTracks: () => {
-    set({ selectedTrackIds: [] });
+    set((state) => ensureTrackSelection(state.tracks, [], state.activeTrackId));
   },
 
   addClipToTrack: (trackId, clip) => {
@@ -479,17 +595,24 @@ export const useTrackStore = create<TrackState>((set) => ({
         return state;
       }
 
-      const newClip = {
+      const splitOffset = splitBeat - clip.startBeat;
+      const splitMidi = clip.kind === 'midi'
+        ? splitMidiNotesAtOffset(clip.midiNotes, splitOffset, trackId)
+        : null;
+
+      const newClip: Clip = {
         ...clip,
         id: generateClipId(),
         startBeat: splitBeat,
         durationBeats: clip.startBeat + clip.durationBeats - splitBeat,
         bufferOffsetBeats: (clip.bufferOffsetBeats ?? 0) + splitBeat - clip.startBeat,
+        ...(splitMidi ? { midiNotes: splitMidi.right } : {}),
       };
 
-      const updatedClip = {
+      const updatedClip: Clip = {
         ...clip,
         durationBeats: splitBeat - clip.startBeat,
+        ...(splitMidi ? { midiNotes: splitMidi.left } : {}),
       };
 
       return {
@@ -517,6 +640,19 @@ export const useTrackStore = create<TrackState>((set) => ({
         clips: track.clips.map((clip) => {
           if (clip.id !== clipId) return clip;
           found = true;
+          if (clip.kind === 'midi' && updates.startBeat !== clip.startBeat && clip.midiNotes) {
+            const delta = updates.startBeat - clip.startBeat;
+            const shiftedNotes = clip.midiNotes
+              .map((n) => ({ ...n, startBeat: n.startBeat - delta }))
+              .filter((n) => n.startBeat + n.durationBeats > 0 && n.startBeat < updates.durationBeats)
+              .map((n) => {
+                if (n.startBeat < 0) {
+                  return { ...n, startBeat: 0, durationBeats: n.durationBeats + n.startBeat };
+                }
+                return n;
+              });
+            return { ...clip, ...updates, midiNotes: shiftedNotes };
+          }
           return { ...clip, ...updates };
         }),
       }));
@@ -559,13 +695,35 @@ export const useTrackStore = create<TrackState>((set) => ({
 
             didSplit = true;
             const splitPoints = [clip.startBeat, ...clipBoundaries, clip.startBeat + clip.durationBeats];
-            return splitPoints.slice(1).map((endBeat, index) => ({
-              ...clip,
-              id: index === 0 ? clip.id : generateClipId(),
-              startBeat: splitPoints[index],
-              durationBeats: endBeat - splitPoints[index],
-              bufferOffsetBeats: (clip.bufferOffsetBeats ?? 0) + splitPoints[index] - clip.startBeat,
-            }));
+            return splitPoints.slice(1).map((endBeat, index) => {
+              const segStart = splitPoints[index];
+              const segDur = endBeat - segStart;
+              let midiNotes = clip.midiNotes;
+              if (clip.kind === 'midi' && clip.midiNotes) {
+                const segOffsetStart = segStart - clip.startBeat;
+                const segOffsetEnd = endBeat - clip.startBeat;
+                midiNotes = clip.midiNotes
+                  .filter((n) => n.startBeat + n.durationBeats > segOffsetStart && n.startBeat < segOffsetEnd)
+                  .map((n) => {
+                    const clampedStart = Math.max(n.startBeat, segOffsetStart);
+                    const clampedEnd = Math.min(n.startBeat + n.durationBeats, segOffsetEnd);
+                    return {
+                      ...n,
+                      id: index === 0 ? n.id : crypto.randomUUID(),
+                      startBeat: clampedStart - segOffsetStart,
+                      durationBeats: clampedEnd - clampedStart,
+                    };
+                  });
+              }
+              return {
+                ...clip,
+                id: index === 0 ? clip.id : generateClipId(),
+                startBeat: segStart,
+                durationBeats: segDur,
+                bufferOffsetBeats: (clip.bufferOffsetBeats ?? 0) + segStart - clip.startBeat,
+                ...(clip.kind === 'midi' ? { midiNotes } : {}),
+              };
+            });
           }),
         };
       });
@@ -691,9 +849,15 @@ export const useTrackStore = create<TrackState>((set) => ({
             };
           }
           if (track.id === newTrackId) {
+            const movedClip: Clip = {
+              ...clip,
+              startBeat: newStartBeat,
+              trackId: newTrackId,
+              ...(clip.midiNotes ? { midiNotes: clip.midiNotes.map((n) => ({ ...n, trackId: newTrackId })) } : {}),
+            };
             return {
               ...track,
-              clips: [...track.clips, { ...clip, startBeat: newStartBeat, trackId: newTrackId }],
+              clips: [...track.clips, movedClip],
             };
           }
           return track;
@@ -791,6 +955,7 @@ export const useTrackStore = create<TrackState>((set) => ({
         id: generateClipId(),
         startBeat: clip.startBeat + offset,
         trackId: targetTrackId,
+        ...(clip.midiNotes ? { midiNotes: cloneClipMidiNotes(clip, targetTrackId) } : {}),
       }));
 
       return {
@@ -828,8 +993,10 @@ export const useTrackStore = create<TrackState>((set) => ({
       if (state.undoStack.length === 0) return state;
 
       const previousState = state.undoStack[state.undoStack.length - 1];
+      const selection = ensureTrackSelection(previousState, state.selectedTrackIds, state.activeTrackId);
       return {
         tracks: previousState,
+        ...selection,
         undoStack: state.undoStack.slice(0, -1),
         redoStack: [...state.redoStack, state.tracks],
         clipGainSessionActive: false,
@@ -842,8 +1009,10 @@ export const useTrackStore = create<TrackState>((set) => ({
       if (state.redoStack.length === 0) return state;
 
       const nextState = state.redoStack[state.redoStack.length - 1];
+      const selection = ensureTrackSelection(nextState, state.selectedTrackIds, state.activeTrackId);
       return {
         tracks: nextState,
+        ...selection,
         undoStack: [...state.undoStack, state.tracks],
         redoStack: state.redoStack.slice(0, -1),
         clipGainSessionActive: false,
@@ -1209,6 +1378,7 @@ export const useTrackStore = create<TrackState>((set) => ({
         ...clip,
         id: generateClipId(),
         startBeat: clip.startBeat + offset,
+        ...(clip.midiNotes ? { midiNotes: cloneClipMidiNotes(clip, clip.trackId) } : {}),
       }));
       
       // Build a map of trackId -> clips to duplicate
@@ -1327,6 +1497,197 @@ export const useTrackStore = create<TrackState>((set) => ({
       return {
         tracks: state.tracks.map((track) =>
           track.id === trackId ? { ...track, effects: reordered } : track
+        ),
+        undoStack: [...state.undoStack, state.tracks],
+        redoStack: [],
+      };
+    });
+  },
+
+  createMidiClip: (trackId, startBeat, durationBeats, name = 'MIDI') => {
+    let createdId: string | null = null;
+    set((state) => {
+      const targetTrack = state.tracks.find((t) => t.id === trackId);
+      if (!targetTrack) return state;
+      const id = generateClipId();
+      createdId = id;
+      const clip: Clip = {
+        id,
+        trackId,
+        startBeat: Math.max(0, startBeat),
+        durationBeats: Math.max(0.25, durationBeats),
+        name,
+        color: targetTrack.color,
+        kind: 'midi',
+        midiNotes: [],
+      };
+      return {
+        tracks: state.tracks.map((track) =>
+          track.id === trackId ? { ...track, clips: [...track.clips, clip] } : track
+        ),
+        selectedClipIds: [id],
+        undoStack: [...state.undoStack, state.tracks],
+        redoStack: [],
+      };
+    });
+    return createdId;
+  },
+
+  addMidiNoteToClip: (trackId, clipId, note) => {
+    const id = crypto.randomUUID();
+    set((state) => {
+      const targetTrack = state.tracks.find((t) => t.id === trackId);
+      const targetClip = targetTrack?.clips.find((c) => c.id === clipId);
+      if (!targetClip) return state;
+      const newNote: MidiNote = {
+        ...note,
+        id,
+        trackId,
+        startBeat: Math.max(0, note.startBeat),
+      };
+      return {
+        tracks: state.tracks.map((track) =>
+          track.id === trackId
+            ? {
+                ...track,
+                clips: track.clips.map((clip) =>
+                  clip.id === clipId
+                    ? { ...clip, midiNotes: [...(clip.midiNotes ?? []), newNote] }
+                    : clip
+                ),
+              }
+            : track
+        ),
+        undoStack: [...state.undoStack, state.tracks],
+        redoStack: [],
+      };
+    });
+    return id;
+  },
+
+  updateMidiNoteInClip: (trackId, clipId, noteId, updates) => {
+    set((state) => {
+      const targetClip = state.tracks
+        .find((t) => t.id === trackId)
+        ?.clips.find((c) => c.id === clipId);
+      if (!targetClip?.midiNotes?.some((n) => n.id === noteId)) return state;
+      return {
+        tracks: state.tracks.map((track) =>
+          track.id === trackId
+            ? {
+                ...track,
+                clips: track.clips.map((clip) =>
+                  clip.id === clipId
+                    ? {
+                        ...clip,
+                        midiNotes: (clip.midiNotes ?? []).map((n) =>
+                          n.id === noteId ? { ...n, ...updates } : n
+                        ),
+                      }
+                    : clip
+                ),
+              }
+            : track
+        ),
+        undoStack: [...state.undoStack, state.tracks],
+        redoStack: [],
+      };
+    });
+  },
+
+  removeMidiNotesFromClip: (trackId, clipId, noteIds) => {
+    set((state) => {
+      const idSet = new Set(noteIds);
+      const targetClip = state.tracks
+        .find((t) => t.id === trackId)
+        ?.clips.find((c) => c.id === clipId);
+      if (!targetClip?.midiNotes?.some((n) => idSet.has(n.id))) return state;
+      return {
+        tracks: state.tracks.map((track) =>
+          track.id === trackId
+            ? {
+                ...track,
+                clips: track.clips.map((clip) =>
+                  clip.id === clipId
+                    ? {
+                        ...clip,
+                        midiNotes: (clip.midiNotes ?? []).filter((n) => !idSet.has(n.id)),
+                      }
+                    : clip
+                ),
+              }
+            : track
+        ),
+        undoStack: [...state.undoStack, state.tracks],
+        redoStack: [],
+      };
+    });
+  },
+
+  moveMidiNotesInClip: (trackId, clipId, noteIds, deltaBeats, deltaPitch) => {
+    set((state) => {
+      const idSet = new Set(noteIds);
+      const targetClip = state.tracks
+        .find((t) => t.id === trackId)
+        ?.clips.find((c) => c.id === clipId);
+      if (!targetClip?.midiNotes?.some((n) => idSet.has(n.id))) return state;
+      const maxStart = Math.max(0, targetClip.durationBeats - 1 / 16);
+      return {
+        tracks: state.tracks.map((track) =>
+          track.id === trackId
+            ? {
+                ...track,
+                clips: track.clips.map((clip) =>
+                  clip.id === clipId
+                    ? {
+                        ...clip,
+                        midiNotes: (clip.midiNotes ?? []).map((n) =>
+                          idSet.has(n.id)
+                            ? {
+                                ...n,
+                                startBeat: Math.min(maxStart, Math.max(0, n.startBeat + deltaBeats)),
+                                pitch: Math.min(127, Math.max(0, n.pitch + deltaPitch)),
+                              }
+                            : n
+                        ),
+                      }
+                    : clip
+                ),
+              }
+            : track
+        ),
+        undoStack: [...state.undoStack, state.tracks],
+        redoStack: [],
+      };
+    });
+  },
+
+  resizeMidiNoteInClip: (trackId, clipId, noteId, durationBeats) => {
+    set((state) => {
+      const targetClip = state.tracks
+        .find((t) => t.id === trackId)
+        ?.clips.find((c) => c.id === clipId);
+      const targetNote = targetClip?.midiNotes?.find((n) => n.id === noteId);
+      if (!targetClip || !targetNote) return state;
+      const maxDur = Math.max(1 / 16, targetClip.durationBeats - targetNote.startBeat);
+      const clampedDur = Math.min(maxDur, Math.max(1 / 16, durationBeats));
+      return {
+        tracks: state.tracks.map((track) =>
+          track.id === trackId
+            ? {
+                ...track,
+                clips: track.clips.map((clip) =>
+                  clip.id === clipId
+                    ? {
+                        ...clip,
+                        midiNotes: (clip.midiNotes ?? []).map((n) =>
+                          n.id === noteId ? { ...n, durationBeats: clampedDur } : n
+                        ),
+                      }
+                    : clip
+                ),
+              }
+            : track
         ),
         undoStack: [...state.undoStack, state.tracks],
         redoStack: [],

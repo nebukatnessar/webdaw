@@ -201,7 +201,22 @@ function App() {
         </div>
       )}
       <TransportBar
-        onTogglePianoRoll={() => setViewMode((v) => (v === 'arrange' ? 'pianoRoll' : 'arrange'))}
+        onTogglePianoRoll={() => setViewMode((v) => {
+          if (v === 'pianoRoll') {
+            useMidiStore.getState().setPianoRollClipId(null);
+            return 'arrange';
+          }
+          const { selectedClipIds, tracks } = useTrackStore.getState();
+          for (const t of tracks) {
+            const selectedMidi = t.clips.find((c) => selectedClipIds.includes(c.id) && c.kind === 'midi');
+            if (selectedMidi) {
+              useMidiStore.getState().openClipInPianoRoll(selectedMidi.id, t.id);
+              return 'pianoRoll';
+            }
+          }
+          useMidiStore.getState().setPianoRollClipId(null);
+          return 'pianoRoll';
+        })}
         pianoRollActive={viewMode === 'pianoRoll'}
       />
       <div className={styles.workspace}>
@@ -215,11 +230,18 @@ function App() {
                 setViewMode('pianoRoll');
               }}
             />
-            <ArrangeView scrollRef={arrangeRef} onScroll={onArrangeScroll} />
+            <ArrangeView
+              scrollRef={arrangeRef}
+              onScroll={onArrangeScroll}
+              onOpenMidiClip={(clipId, trackId) => {
+                useMidiStore.getState().openClipInPianoRoll(clipId, trackId);
+                setViewMode('pianoRoll');
+              }}
+            />
             <MasterFader />
           </>
         ) : (
-          <PianoRollView />
+          <PianoRollView onClose={() => setViewMode('arrange')} />
         )}
       </div>
       {toast && <Toast message={toast.message} onClose={() => setToast(null)} key={toast.key} />}

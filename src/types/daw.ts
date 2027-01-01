@@ -5,6 +5,8 @@ export interface Clip {
   durationBeats: number;
   name: string;
   color: string;
+  kind?: 'audio' | 'midi'; // Default 'audio' when absent
+  midiNotes?: MidiNote[]; // Notes inside a MIDI item (startBeat relative to clip.startBeat)
   audioBufferId?: string;
   audioFile?: string | null; // File path for saved projects
   bufferOffsetBeats?: number; // Beats into the source AudioBuffer where this clip's window begins. 0/undefined = play from buffer start.

@@ -5,16 +5,16 @@ import type { MidiNote } from '../../types/daw';
 interface Props {
   notes: MidiNote[];
   color: string;
+  clipDurationBeats?: number;
 }
 
-// Miniature piano-roll overview rendered inside a track lane when the track
-// has MIDI notes but no audio clips. Horizontal span covers the notes' own
-// extent (with a small margin) so the shape is always visible regardless of
-// how long the timeline is; vertical span is pitch 0-127, same as the editor.
+// Miniature piano-roll overview rendered inside a MIDI item clip (or a track
+// lane for legacy track-level notes). When clipDurationBeats is provided,
+// horizontal coordinates map 0..clipDurationBeats across the clip width.
 const MAX_PITCH = 127;
 const PITCH_MARGIN = 2;
 
-export default function MidiMiniRoll({ notes, color }: Props) {
+export default function MidiMiniRoll({ notes, color, clipDurationBeats }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -32,8 +32,10 @@ export default function MidiMiniRoll({ notes, color }: Props) {
     ctx.clearRect(0, 0, w, h);
     if (notes.length === 0) return;
 
-    const minStart = Math.min(...notes.map((n) => n.startBeat));
-    const maxEnd = Math.max(...notes.map((n) => n.startBeat + n.durationBeats));
+    const minStart = clipDurationBeats !== undefined ? 0 : Math.min(...notes.map((n) => n.startBeat));
+    const maxEnd = clipDurationBeats !== undefined
+      ? clipDurationBeats
+      : Math.max(...notes.map((n) => n.startBeat + n.durationBeats));
     const minPitch = Math.max(0, Math.min(...notes.map((n) => n.pitch)) - PITCH_MARGIN);
     const maxPitch = Math.min(MAX_PITCH, Math.max(...notes.map((n) => n.pitch)) + PITCH_MARGIN);
 
@@ -52,7 +54,7 @@ export default function MidiMiniRoll({ notes, color }: Props) {
       ctx.fillRect(nx, ny - rowH / 2, nw, rowH);
     }
     ctx.globalAlpha = 1;
-  }, [notes, color]);
+  }, [notes, color, clipDurationBeats]);
 
   return <canvas ref={canvasRef} className={styles.canvas} aria-hidden="true" />;
 }

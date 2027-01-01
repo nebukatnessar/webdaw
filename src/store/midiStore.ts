@@ -11,12 +11,16 @@ export interface MidiState {
   // Track whose notes the piano roll is editing; null = follow the active
   // track from trackStore
   pianoRollTrackId: string | null;
+  // Specific MIDI clip being edited in the piano roll; null = track-level view
+  pianoRollClipId: string | null;
   undoStack: MidiNote[][];
   redoStack: MidiNote[][];
 
   setNotes: (notes: MidiNote[]) => void;
   clearNotes: () => void;
   setPianoRollTrackId: (trackId: string | null) => void;
+  setPianoRollClipId: (clipId: string | null) => void;
+  openClipInPianoRoll: (clipId: string, trackId: string) => void;
   addNote: (note: Omit<MidiNote, 'id'>) => string;
   updateNote: (noteId: string, updates: Partial<Omit<MidiNote, 'id' | 'trackId'>>) => void;
   removeNote: (noteId: string) => void;
@@ -46,12 +50,15 @@ export const useMidiStore = create<MidiState>((set, get) => ({
   notes: [],
   selectedNoteIds: [],
   pianoRollTrackId: null,
+  pianoRollClipId: null,
   undoStack: [],
   redoStack: [],
 
   setNotes: (notes) => set({ notes, selectedNoteIds: [], undoStack: [], redoStack: [] }),
   clearNotes: () => set({ notes: [], selectedNoteIds: [], undoStack: [], redoStack: [] }),
-  setPianoRollTrackId: (trackId) => set({ pianoRollTrackId: trackId }),
+  setPianoRollTrackId: (trackId) => set({ pianoRollTrackId: trackId, pianoRollClipId: null }),
+  setPianoRollClipId: (clipId) => set({ pianoRollClipId: clipId }),
+  openClipInPianoRoll: (clipId, trackId) => set({ pianoRollClipId: clipId, pianoRollTrackId: trackId, selectedNoteIds: [] }),
 
   addNote: (note) => {
     const state = get();

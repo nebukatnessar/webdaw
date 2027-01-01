@@ -76,6 +76,8 @@ export interface SerializedClip {
   durationBeats: number;
   name: string;
   color: string;
+  kind?: 'audio' | 'midi';
+  midiNotes?: MidiNote[];
   bufferOffsetBeats: number;
   clipGain?: number; // Linear amplitude multiplier (1 = unity); absent in older projects
   muted?: boolean; // Clip-level mute; absent in older projects (unmuted)

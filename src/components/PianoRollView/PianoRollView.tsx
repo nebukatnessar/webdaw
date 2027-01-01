@@ -64,15 +64,27 @@ function readThemeColors(): ThemeColors {
   };
 }
 
-export default function PianoRollView() {
+interface PianoRollViewProps {
+  onClose?: () => void;
+}
+
+export default function PianoRollView({ onClose }: PianoRollViewProps) {
   const tracks = useTrackStore((s) => s.tracks);
   const activeTrackId = useTrackStore((s) => s.activeTrackId);
+  const addMidiNoteToClip = useTrackStore((s) => s.addMidiNoteToClip);
+  const removeMidiNotesFromClip = useTrackStore((s) => s.removeMidiNotesFromClip);
+  const moveMidiNotesInClip = useTrackStore((s) => s.moveMidiNotesInClip);
+  const resizeMidiNoteInClip = useTrackStore((s) => s.resizeMidiNoteInClip);
+  const trackUndo = useTrackStore((s) => s.undo);
+  const trackRedo = useTrackStore((s) => s.redo);
+
   const notes = useMidiStore((s) => s.notes);
   const selectedNoteIds = useMidiStore((s) => s.selectedNoteIds);
   const pianoRollTrackId = useMidiStore((s) => s.pianoRollTrackId);
+  const pianoRollClipId = useMidiStore((s) => s.pianoRollClipId);
   const setPianoRollTrackId = useMidiStore((s) => s.setPianoRollTrackId);
+  const setPianoRollClipId = useMidiStore((s) => s.setPianoRollClipId);
   const addNote = useMidiStore((s) => s.addNote);
-  const removeNote = useMidiStore((s) => s.removeNote);
   const removeNotes = useMidiStore((s) => s.removeNotes);
   const moveNotes = useMidiStore((s) => s.moveNotes);
   const resizeNote = useMidiStore((s) => s.resizeNote);
@@ -92,10 +104,27 @@ export default function PianoRollView() {
   const zoomLevel = useTransportStore((s) => s.zoomLevel);
 
   const trackId = pianoRollTrackId ?? activeTrackId;
-  const trackNotes = useMemo(
-    () => (trackId ? notes.filter((n) => n.trackId === trackId) : []),
-    [notes, trackId],
-  );
+  const activeClip = useMemo(() => {
+    if (!pianoRollClipId) return null;
+    for (const t of tracks) {
+      const found = t.clips.find((c) => c.id === pianoRollClipId && c.kind === 'midi');
+      if (found) return found;
+    }
+    return null;
+  }, [tracks, pianoRollClipId]);
+
+  const clipStartBeat = activeClip ? activeClip.startBeat : 0;
+  const clipEndBeat = activeClip ? activeClip.startBeat + activeClip.durationBeats : Infinity;
+
+  const trackNotes = useMemo(() => {
+    if (activeClip) {
+      return (activeClip.midiNotes ?? []).map((n) => ({
+        ...n,
+        startBeat: activeClip.startBeat + n.startBeat,
+      }));
+    }
+    return trackId ? notes.filter((n) => n.trackId === trackId) : [];
+  }, [activeClip, notes, trackId]);
 
   const noteHeight = Math.min(40, Math.max(8, BASE_NOTE_HEIGHT * zoomLevel));
   // The sticky ruler is a DOM element, so the canvas only holds the pitch
@@ -103,10 +132,11 @@ export default function PianoRollView() {
   const contentHeight = (MAX_PITCH + 1) * noteHeight + RULER_HEIGHT;
 
   const totalBars = useMemo(() => {
-    const furthestBeat = trackNotes.reduce((max, n) => Math.max(max, n.startBeat + n.durationBeats), 0);
+    const furthestNoteBeat = trackNotes.reduce((max, n) => Math.max(max, n.startBeat + n.durationBeats), 0);
+    const furthestBeat = activeClip ? Math.max(furthestNoteBeat, clipEndBeat) : furthestNoteBeat;
     const neededBars = Math.ceil(furthestBeat / BEATS_PER_BAR) + TIMELINE_MARGIN_BARS;
     return Math.max(MIN_TOTAL_BARS, neededBars);
-  }, [trackNotes]);
+  }, [trackNotes, activeClip, clipEndBeat]);
   const contentWidth = totalBars * BEATS_PER_BAR * pixelsPerBeat;
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -201,6 +231,110 @@ export default function PianoRollView() {
     void engine.resumeContext();
   }, []);
 
+  // Scroll horizontally to the opened MIDI item (and vertically to middle C / notes)
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    if (activeClip) {
+      scroll.scrollLeft = Math.max(0, activeClip.startBeat * pixelsPerBeat - 24);
+    }
+    const targetPitch = trackNotes.length > 0
+      ? Math.round(trackNotes.reduce((sum, n) => sum + n.pitch, 0) / trackNotes.length)
+      : 60;
+    const targetY = (MAX_PITCH - targetPitch) * noteHeight - scroll.clientHeight / 2;
+    scroll.scrollTop = Math.max(0, targetY);
+    // Only run when opening/switching the piano roll target
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pianoRollClipId, trackId]);
+
+  const scopedAddNote = useCallback((note: Omit<MidiNote, 'id'>): string => {
+    if (activeClip && trackId) {
+      const relStart = Math.max(0, note.startBeat - activeClip.startBeat);
+      const maxDur = Math.max(1 / 16, activeClip.durationBeats - relStart);
+      const id = addMidiNoteToClip(trackId, activeClip.id, {
+        ...note,
+        startBeat: relStart,
+        durationBeats: Math.min(maxDur, note.durationBeats),
+      });
+      useMidiStore.getState().selectOnlyNote(id);
+      return id;
+    }
+    return addNote(note);
+  }, [activeClip, trackId, addMidiNoteToClip, addNote]);
+
+  const scopedRemoveNotes = useCallback((ids: string[]) => {
+    if (activeClip && trackId) {
+      removeMidiNotesFromClip(trackId, activeClip.id, ids);
+      clearSelectedNotes();
+      return;
+    }
+    removeNotes(ids);
+  }, [activeClip, trackId, removeMidiNotesFromClip, clearSelectedNotes, removeNotes]);
+
+  const scopedRemoveNote = useCallback((id: string) => {
+    scopedRemoveNotes([id]);
+  }, [scopedRemoveNotes]);
+
+  const scopedMoveNotes = useCallback((ids: string[], deltaBeats: number, deltaPitch: number) => {
+    if (activeClip && trackId) {
+      moveMidiNotesInClip(trackId, activeClip.id, ids, deltaBeats, deltaPitch);
+      return;
+    }
+    moveNotes(ids, deltaBeats, deltaPitch);
+  }, [activeClip, trackId, moveMidiNotesInClip, moveNotes]);
+
+  const scopedResizeNote = useCallback((id: string, durationBeats: number) => {
+    if (activeClip && trackId) {
+      resizeMidiNoteInClip(trackId, activeClip.id, id, durationBeats);
+      return;
+    }
+    resizeNote(id, durationBeats);
+  }, [activeClip, trackId, resizeMidiNoteInClip, resizeNote]);
+
+  const scopedSelectNotesInRange = useCallback((
+    tId: string,
+    startBeat: number,
+    endBeat: number,
+    minPitch: number,
+    maxPitch: number,
+    additive = false,
+  ) => {
+    if (activeClip) {
+      const lo = Math.min(startBeat, endBeat);
+      const hi = Math.max(startBeat, endBeat);
+      const matched = trackNotes.filter(
+        (n) =>
+          n.startBeat < hi &&
+          n.startBeat + n.durationBeats > lo &&
+          n.pitch >= minPitch &&
+          n.pitch <= maxPitch,
+      );
+      const matchedIds = matched.map((n) => n.id);
+      const current = useMidiStore.getState().selectedNoteIds;
+      useMidiStore.setState({
+        selectedNoteIds: additive ? [...new Set([...current, ...matchedIds])] : matchedIds,
+      });
+      return;
+    }
+    selectNotesInRange(tId, startBeat, endBeat, minPitch, maxPitch, additive);
+  }, [activeClip, trackNotes, selectNotesInRange]);
+
+  const scopedUndo = useCallback(() => {
+    if (activeClip) {
+      trackUndo();
+      return;
+    }
+    midiUndo();
+  }, [activeClip, trackUndo, midiUndo]);
+
+  const scopedRedo = useCallback(() => {
+    if (activeClip) {
+      trackRedo();
+      return;
+    }
+    midiRedo();
+  }, [activeClip, trackRedo, midiRedo]);
+
   // The ruler is now a sticky DOM strip (handleRulerMouseDown); the canvas
   // starts below it, so canvas clicks are always grid clicks.
   const scrubPlayheadTo = (clientX: number) => {
@@ -237,7 +371,7 @@ export default function PianoRollView() {
     const hit = hitNote(beat, pitch);
 
     if (e.button === 2) {
-      if (hit) removeNote(hit.id);
+      if (hit) scopedRemoveNote(hit.id);
       e.preventDefault();
       return;
     }
@@ -249,7 +383,7 @@ export default function PianoRollView() {
     }
 
     if (tool === 'erase') {
-      if (hit) removeNote(hit.id);
+      if (hit) scopedRemoveNote(hit.id);
       return;
     }
 
@@ -274,8 +408,16 @@ export default function PianoRollView() {
     } else {
       clearSelectedNotes();
       if (tool === 'draw') {
-        const start = snapBeat(beat);
-        setDrag({ mode: 'draw', pitch, startBeat: start, currentBeat: start + minDuration });
+        if (activeClip && (beat < clipStartBeat || beat >= clipEndBeat)) {
+          e.preventDefault();
+          return;
+        }
+        const rawStart = snapBeat(beat);
+        const start = activeClip
+          ? Math.min(Math.max(clipStartBeat, rawStart), Math.max(clipStartBeat, clipEndBeat - minDuration))
+          : rawStart;
+        const initialEnd = activeClip ? Math.min(clipEndBeat, start + minDuration) : start + minDuration;
+        setDrag({ mode: 'draw', pitch, startBeat: start, currentBeat: initialEnd });
       } else {
         setDrag({ mode: 'marquee', startBeat: beat, currentBeat: beat, startPitch: pitch, currentPitch: pitch });
       }
@@ -292,7 +434,8 @@ export default function PianoRollView() {
       if (!d) return;
       const { beat, pitch } = getPos(e);
       if (d.mode === 'draw') {
-        setDrag({ ...d, currentBeat: Math.max(d.startBeat + minDuration, snapBeat(beat)) });
+        const nextEnd = Math.max(d.startBeat + minDuration, snapBeat(beat));
+        setDrag({ ...d, currentBeat: activeClip ? Math.min(clipEndBeat, nextEnd) : nextEnd });
       } else if (d.mode === 'move') {
         const first = d.originals.get(d.noteIds[0]);
         if (!first) return;
@@ -302,7 +445,8 @@ export default function PianoRollView() {
           deltaPitch: pitch - first.pitch,
         });
       } else if (d.mode === 'resize') {
-        setDrag({ ...d, currentBeat: Math.max(d.startBeat + minDuration, snapBeat(beat)) });
+        const nextEnd = Math.max(d.startBeat + minDuration, snapBeat(beat));
+        setDrag({ ...d, currentBeat: activeClip ? Math.min(clipEndBeat, nextEnd) : nextEnd });
       } else if (d.mode === 'marquee') {
         setDrag({ ...d, currentBeat: beat, currentPitch: pitch });
       }
@@ -315,26 +459,31 @@ export default function PianoRollView() {
       const { beat, pitch } = getPos(e);
       if (d.mode === 'draw') {
         const start = d.startBeat;
-        const end = Math.max(d.startBeat + minDuration, snapBeat(beat));
-        const id = addNote({
-          trackId: trackId!,
-          pitch: d.pitch,
-          startBeat: start,
-          durationBeats: end - start,
-          velocity: 100,
-        });
-        previewNote(d.pitch, 100, `audition-${id}`);
+        const rawEnd = Math.max(d.startBeat + minDuration, snapBeat(beat));
+        const end = activeClip ? Math.min(clipEndBeat, rawEnd) : rawEnd;
+        if (end > start) {
+          const id = scopedAddNote({
+            trackId: trackId!,
+            pitch: d.pitch,
+            startBeat: start,
+            durationBeats: end - start,
+            velocity: 100,
+          });
+          previewNote(d.pitch, 100, `audition-${id}`);
+        }
       } else if (d.mode === 'move') {
         // Only commit if the note actually moved; a plain click on a note is
         // just a selection, not a zero-delta undo step.
         if (d.deltaBeats !== 0 || d.deltaPitch !== 0) {
-          moveNotes(d.noteIds, d.deltaBeats, d.deltaPitch);
+          scopedMoveNotes(d.noteIds, d.deltaBeats, d.deltaPitch);
         }
       } else if (d.mode === 'resize') {
-        resizeNote(d.noteId, Math.max(minDuration, snapBeat(beat) - d.startBeat));
+        const rawDur = Math.max(minDuration, snapBeat(beat) - d.startBeat);
+        const dur = activeClip ? Math.min(clipEndBeat - d.startBeat, rawDur) : rawDur;
+        scopedResizeNote(d.noteId, dur);
       } else if (d.mode === 'marquee') {
         if (trackId) {
-          selectNotesInRange(
+          scopedSelectNotesInRange(
             trackId,
             d.startBeat,
             beat,
@@ -352,7 +501,7 @@ export default function PianoRollView() {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [dragActive, trackId, snapBeat, minDuration, addNote, moveNotes, resizeNote, selectNotesInRange, previewNote, getPos]);
+  }, [dragActive, trackId, activeClip, clipEndBeat, snapBeat, minDuration, scopedAddNote, scopedMoveNotes, scopedResizeNote, scopedSelectNotesInRange, previewNote, getPos]);
 
   const handleWheel = useCallback((e: React.WheelEvent) => {
     if (e.altKey) {
@@ -396,27 +545,27 @@ export default function PianoRollView() {
         if (selectedNoteIds.length > 0) {
           e.preventDefault();
           e.stopPropagation();
-          removeNotes(selectedNoteIds);
+          scopedRemoveNotes(selectedNoteIds);
         }
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         e.stopPropagation();
-        if (e.shiftKey) midiRedo(); else midiUndo();
+        if (e.shiftKey) scopedRedo(); else scopedUndo();
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         e.stopPropagation();
-        midiRedo();
+        scopedRedo();
       }
       if (e.key.startsWith('Arrow') && selectedNoteIds.length > 0) {
         e.preventDefault();
         e.stopPropagation();
         const step = e.shiftKey ? BEATS_PER_BAR : gridDivisionBeats;
-        if (e.key === 'ArrowLeft') moveNotes(selectedNoteIds, -step, 0);
-        else if (e.key === 'ArrowRight') moveNotes(selectedNoteIds, step, 0);
-        else if (e.key === 'ArrowUp') moveNotes(selectedNoteIds, 0, 1);
-        else if (e.key === 'ArrowDown') moveNotes(selectedNoteIds, 0, -1);
+        if (e.key === 'ArrowLeft') scopedMoveNotes(selectedNoteIds, -step, 0);
+        else if (e.key === 'ArrowRight') scopedMoveNotes(selectedNoteIds, step, 0);
+        else if (e.key === 'ArrowUp') scopedMoveNotes(selectedNoteIds, 0, 1);
+        else if (e.key === 'ArrowDown') scopedMoveNotes(selectedNoteIds, 0, -1);
       }
     };
     // Capture phase so these run before the app-level shortcuts registered on
@@ -429,7 +578,7 @@ export default function PianoRollView() {
       window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('keydown', onDelete, true);
     };
-  }, [basePitch, trackId, selectedNoteIds, gridDivisionBeats, ensureAudio, previewNote, removeNotes, midiUndo, midiRedo, moveNotes]);
+  }, [basePitch, trackId, selectedNoteIds, gridDivisionBeats, ensureAudio, previewNote, scopedRemoveNotes, scopedUndo, scopedRedo, scopedMoveNotes]);
 
   // Canvas rendering (grid + notes only; the ruler strip is a separate sticky
   // DOM element so it stays visible while scrolling vertically)
@@ -542,11 +691,35 @@ export default function PianoRollView() {
       ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
     }
 
+    // When editing a specific MIDI item, dim the regions outside its beat range
+    // and draw crisp boundary markers so the active bit stands out clearly.
+    if (activeClip) {
+      const gridH = contentHeight - RULER_HEIGHT;
+      const itemStartX = clipStartBeat * pixelsPerBeat;
+      const itemEndX = clipEndBeat * pixelsPerBeat;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+      if (itemStartX > 0) {
+        ctx.fillRect(0, 0, itemStartX, gridH);
+      }
+      if (itemEndX < contentWidth) {
+        ctx.fillRect(itemEndX, 0, contentWidth - itemEndX, gridH);
+      }
+      ctx.strokeStyle = c.accent;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(itemStartX, 0);
+      ctx.lineTo(itemStartX, gridH);
+      ctx.moveTo(itemEndX, 0);
+      ctx.lineTo(itemEndX, gridH);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+
     // Playhead
     const px = playheadBeats * pixelsPerBeat;
     ctx.fillStyle = '#ff4444';
     ctx.fillRect(px - 1, 0, 2, contentHeight - RULER_HEIGHT);
-  }, [trackNotes, selectedNoteIds, pixelsPerBeat, noteHeight, contentWidth, contentHeight, totalBars, gridDivisionBeats, playheadBeats, drag, trackId, minDuration]);
+  }, [trackNotes, selectedNoteIds, pixelsPerBeat, noteHeight, contentWidth, contentHeight, totalBars, gridDivisionBeats, playheadBeats, drag, trackId, minDuration, activeClip, clipStartBeat, clipEndBeat]);
 
   // Piano keyboard strip (visible range only), synced to canvas scroll
   const visibleTopPitch = Math.min(MAX_PITCH, Math.max(0, MAX_PITCH - Math.floor((kbScrollTop - RULER_HEIGHT) / noteHeight)));
@@ -567,6 +740,19 @@ export default function PianoRollView() {
   return (
     <div className={styles.outer}>
       <div className={styles.toolbar}>
+        {onClose && (
+          <button
+            type="button"
+            onClick={() => {
+              setPianoRollClipId(null);
+              onClose();
+            }}
+            title="Return to Arrange view"
+            aria-label="Back to Arrange"
+          >
+            ← Arrange
+          </button>
+        )}
         <span>Track:</span>
         <select
           value={trackId ?? ''}
@@ -578,6 +764,11 @@ export default function PianoRollView() {
             <option key={t.id} value={t.id}>{t.name}</option>
           ))}
         </select>
+        {activeClip && (
+          <span aria-label="Active MIDI item">
+            Item: {activeClip.name} ({Math.floor(activeClip.startBeat / BEATS_PER_BAR) + 1}.{(activeClip.startBeat % BEATS_PER_BAR) + 1} – {Math.floor(clipEndBeat / BEATS_PER_BAR) + 1}.{(clipEndBeat % BEATS_PER_BAR) + 1})
+          </span>
+        )}
         <button
           className={tool === 'draw' ? styles.toolActive : ''}
           onClick={() => setTool('draw')}
