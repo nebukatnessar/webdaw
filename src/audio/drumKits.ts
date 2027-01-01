@@ -6,10 +6,11 @@
 // transferable Float32Arrays and rebuilt into AudioBuffers here.
 import type { DrumKit, DrumKitLane } from '../types/daw';
 
-export const BUNDLED_KIT_IDS = ['factory-808'] as const;
+export const BUNDLED_KIT_IDS = ['factory-808', 'factory-acoustic'] as const;
 
 export const BUNDLED_KIT_LABELS: Record<string, string> = {
   'factory-808': 'Factory 808',
+  'factory-acoustic': 'Factory Acoustic',
 };
 
 export interface LoadedDrumKit {
