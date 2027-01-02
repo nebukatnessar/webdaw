@@ -6,7 +6,7 @@ const DEFAULT_REVERB_SETTINGS: ReverbSettings = {
   enabled: false,
   roomType: 'Room',
   decay: 1.0,
-  preDelay: 50,
+  preDelay: 0,
   wet: 0.5,
   dry: 0.5,
   damping: 0.5,
@@ -110,9 +110,13 @@ function createReverbChain(ctx: BaseAudioContext, settings: ReverbSettings): Rev
   
   const dampingFilter = ctx.createBiquadFilter();
   dampingFilter.type = 'lowpass';
+  dampingFilter.frequency.value = 1000 + (19000 * (1 - settings.damping));
+  dampingFilter.Q.value = 0.5;
   
   const wetGain = ctx.createGain();
+  wetGain.gain.value = settings.wet;
   const dryGain = ctx.createGain();
+  dryGain.gain.value = settings.dry;
   const output = ctx.createGain();
   
   input.connect(dryGain);

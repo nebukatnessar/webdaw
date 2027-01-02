@@ -9,13 +9,11 @@ interface DelayControlsProps {
   effectId: string;
 }
 
-type NumericDelayKey = Exclude<keyof DelaySettings, 'enabled'>;
+type NumericDelayKey = Exclude<keyof DelaySettings, 'enabled' | 'wet' | 'dry'>;
 
 const DELAY_PARAMS = {
   delayTime: { min: 1, max: 2000, step: 1, label: 'Delay Time (ms)' },
   feedback: { min: 0, max: 1, step: 0.01, label: 'Feedback' },
-  wet: { min: 0, max: 1, step: 0.01, label: 'Wet' },
-  dry: { min: 0, max: 1, step: 0.01, label: 'Dry' },
 } as const;
 
 export default function DelayControls({ trackId, target, effectId }: DelayControlsProps) {
@@ -46,6 +44,17 @@ export default function DelayControls({ trackId, target, effectId }: DelayContro
     setSettings(newSettings);
     writeSettings(newSettings);
   };
+
+  const handleMixChange = (wet: number) => {
+    const clampedWet = Math.round(Math.min(1, Math.max(0, wet)) * 100) / 100;
+    const dry = Math.round((1 - clampedWet) * 100) / 100;
+    const newSettings = { ...settings, wet: clampedWet, dry };
+    setSettings(newSettings);
+    writeSettings(newSettings);
+  };
+
+  const totalLevel = settings.wet + settings.dry;
+  const wetMix = totalLevel > 0 ? settings.wet / totalLevel : 0;
 
   const handleEnabledChange = (enabled: boolean) => {
     const newSettings = { ...settings, enabled };
@@ -107,37 +116,21 @@ export default function DelayControls({ trackId, target, effectId }: DelayContro
         </div>
         <div>
           <div style={{ marginBottom: '8px' }}>
-            <label style={{ display: 'block', marginBottom: '2px', fontSize: '11px' }}>
-              {DELAY_PARAMS.wet.label}
+            <label htmlFor="delay-wet-dry" style={{ display: 'block', marginBottom: '2px', fontSize: '11px' }}>
+              Wet / Dry
             </label>
             <input
+              id="delay-wet-dry"
               type="range"
-              min={DELAY_PARAMS.wet.min}
-              max={DELAY_PARAMS.wet.max}
-              step={DELAY_PARAMS.wet.step}
-              value={settings.wet}
-              onChange={(e) => handleChange('wet', Number(e.target.value))}
+              min={0}
+              max={1}
+              step={0.01}
+              value={wetMix}
+              onChange={(e) => handleMixChange(Number(e.target.value))}
               style={{ width: '100%' }}
             />
             <span style={{ fontSize: '10px', color: '#888' }}>
-              {(settings.wet * 100).toFixed(0)}%
-            </span>
-          </div>
-          <div style={{ marginBottom: '8px' }}>
-            <label style={{ display: 'block', marginBottom: '2px', fontSize: '11px' }}>
-              {DELAY_PARAMS.dry.label}
-            </label>
-            <input
-              type="range"
-              min={DELAY_PARAMS.dry.min}
-              max={DELAY_PARAMS.dry.max}
-              step={DELAY_PARAMS.dry.step}
-              value={settings.dry}
-              onChange={(e) => handleChange('dry', Number(e.target.value))}
-              style={{ width: '100%' }}
-            />
-            <span style={{ fontSize: '10px', color: '#888' }}>
-              {(settings.dry * 100).toFixed(0)}%
+              Dry {Math.round((1 - wetMix) * 100)}% / Wet {Math.round(wetMix * 100)}%
             </span>
           </div>
         </div>
