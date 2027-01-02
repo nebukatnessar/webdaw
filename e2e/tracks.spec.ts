@@ -61,6 +61,27 @@ test.describe('Transport and tracks', () => {
     const soloBtn = track1.getByRole('button', { name: 'Solo selected tracks' });
     await soloBtn.click();
     await expect(soloBtn).toHaveClass(/toggled/);
+
+    // Clicking Mute/Solo/Arm on an unselected track jumps selection to it and toggles it
+    const track2Mute = track2.getByRole('button', { name: 'Mute selected tracks' });
+    await track2Mute.click();
+    await expect(track2).toHaveAttribute('aria-selected', 'true');
+    await expect(track1).toHaveAttribute('aria-selected', 'false');
+    await expect(track2Mute).toHaveClass(/toggled/);
+    // Track 1 stays muted (was not toggled by clicking Track 2)
+    await expect(muteBtn).toHaveClass(/toggled/);
+
+    // Clicking Arm on Track 1 jumps selection back to Track 1 and unarms Track 1
+    await armBtn.click();
+    await expect(track1).toHaveAttribute('aria-selected', 'true');
+    await expect(armBtn).not.toHaveClass(/armed/);
+
+    // Clicking Solo on Track 2 jumps selection to Track 2 and solos Track 2
+    const track2Solo = track2.getByRole('button', { name: 'Solo selected tracks' });
+    await track2Solo.click();
+    await expect(track2).toHaveAttribute('aria-selected', 'true');
+    await expect(track2Solo).toHaveClass(/toggled/);
+    await expect(soloBtn).toHaveClass(/toggled/);
   });
 
   test('opens and manages dynamic track effects chain', async ({ page }) => {

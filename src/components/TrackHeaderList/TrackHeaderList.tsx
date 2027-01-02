@@ -188,10 +188,21 @@ export default function TrackHeaderList({ scrollRef, onScroll, onOpenPianoRoll }
     }
   };
 
+  // Clicking a control on a track that isn't part of the current selection
+  // jumps selection to that track first so the action targets it instead of
+  // an unrelated active track. If the track is already in a multi-selection,
+  // keep the selection intact so gang-toggling still works.
+  const ensureTrackTargeted = (trackId: string) => {
+    if (!useTrackStore.getState().selectedTrackIds.includes(trackId)) {
+      selectTrack(trackId, 'replace');
+    }
+  };
+
   // Track options menu. The panel is position: fixed so the scroll container
   // can't clip it; it closes on outside clicks and when the list scrolls.
   const toggleTrackMenu = (e: React.MouseEvent<HTMLButtonElement>, trackId: string) => {
     e.stopPropagation();
+    ensureTrackTargeted(trackId);
     const rect = e.currentTarget.getBoundingClientRect();
     setOpenMenu((prev) => (prev?.trackId === trackId ? null : { trackId, top: rect.bottom + 3, left: rect.left }));
   };
@@ -218,6 +229,7 @@ export default function TrackHeaderList({ scrollRef, onScroll, onOpenPianoRoll }
   // Toggle EffectsDialog for a track
   const toggleEffectsDialog = (e: React.MouseEvent, trackId: string) => {
     e.stopPropagation(); // Prevent row click from triggering
+    ensureTrackTargeted(trackId);
     setOpenDialogTrackId((prev) => (prev === trackId ? null : trackId));
   };
 
@@ -295,6 +307,7 @@ export default function TrackHeaderList({ scrollRef, onScroll, onOpenPianoRoll }
                   disabled={isMultiTakeRecording}
                   onClick={(e) => {
                     e.stopPropagation();
+                    ensureTrackTargeted(track.id);
                     toggleArmSelected();
                   }}
                   title="Arm for recording"
@@ -313,7 +326,10 @@ export default function TrackHeaderList({ scrollRef, onScroll, onOpenPianoRoll }
                   label={`Volume for ${track.name}`}
                   formatValue={(v) => `${Math.round(v * 100)}%`}
                   onChange={(volume) => updateTrack(track.id, { volume })}
-                  onDragStateChange={(dragging) => setRowDraggable(!dragging)}
+                  onDragStateChange={(dragging) => {
+                    if (dragging) ensureTrackTargeted(track.id);
+                    setRowDraggable(!dragging);
+                  }}
                 />
                 <div className={styles.trackMenu} data-track-menu>
                   <button
@@ -448,13 +464,17 @@ export default function TrackHeaderList({ scrollRef, onScroll, onOpenPianoRoll }
                   label={`Pan for ${track.name}`}
                   formatValue={formatPan}
                   onChange={(pan) => updateTrack(track.id, { pan })}
-                  onDragStateChange={(dragging) => setRowDraggable(!dragging)}
+                  onDragStateChange={(dragging) => {
+                    if (dragging) ensureTrackTargeted(track.id);
+                    setRowDraggable(!dragging);
+                  }}
                 />
                 <div className={styles.controls}>
                     <button
                       className={`${styles.iconBtn} ${track.muted ? styles.toggled : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
+                        ensureTrackTargeted(track.id);
                         toggleMuteSelected();
                       }}
                       title="Mute"
@@ -466,6 +486,7 @@ export default function TrackHeaderList({ scrollRef, onScroll, onOpenPianoRoll }
                       className={`${styles.iconBtn} ${track.soloed ? styles.toggled : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
+                        ensureTrackTargeted(track.id);
                         toggleSoloSelected();
                       }}
                       title="Solo"
