@@ -82,21 +82,19 @@ function App() {
         return;
       }
 
-      // Handle split with S key
+      // Handle split: S always splits at the playhead; Shift+S splits at the
+      // time selection boundaries (Reaper-style).
       if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         const { selectionStart, selectionEnd, playheadBeats } = useTransportStore.getState();
-        const splitBeats: number[] = [];
 
-        if (selectionStart !== null && selectionEnd !== null) {
-          // Split at both selection boundaries
-          splitBeats.push(selectionStart, selectionEnd);
+        if (e.shiftKey) {
+          if (selectionStart !== null && selectionEnd !== null && selectionEnd > selectionStart) {
+            useTrackStore.getState().splitClipsAt([selectionStart, selectionEnd]);
+          }
         } else {
-          // Split at playhead position
-          splitBeats.push(playheadBeats);
+          useTrackStore.getState().splitClipsAt([playheadBeats]);
         }
-
-        useTrackStore.getState().splitClipsAt(splitBeats);
       }
 
       // Handle undo split with Ctrl+Z or Cmd+Z

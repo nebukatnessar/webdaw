@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Clip, FadeType } from '../../types/daw';
 import { getBuffer, seekDuringPlayback } from '../../audio/engine';
 import { fadeCurveValueAt } from '../../audio/clip';
+import { getWaveformPeaks, selectPeakLevel } from '../../audio/waveformPeaks';
 import { usePixelsPerBeat } from '../../store/transportStore';
 import { useTransportStore } from '../../store/transportStore';
 import { useTrackStore } from '../../store/trackStore';
@@ -14,7 +15,10 @@ interface Props {
   showTakeLanes?: boolean;
   isActiveTake?: boolean;
   isComped?: boolean;
+  viewportLeft?: number;
+  viewportWidth?: number;
   onOpenMidiClip?: (clipId: string, trackId: string) => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLDivElement>, clip: Clip) => void;
 }
 
 // Minimum clip length in beats (matches the constant in trackStore.ts)
@@ -23,13 +27,23 @@ const MIN_CLIP_BEATS = 0.05;
 // Drag threshold in pixels to distinguish between click and drag
 const DRAG_THRESHOLD = 4;
 
-// Canvas raster width cap. Very long clips would otherwise allocate a canvas wider
-// than the browser maximum canvas size, where 2D drawing silently fails and the
-// waveform renders blank. CSS (width: 100%) stretches the raster to the clip
-// width regardless, so the cap only limits resolution of very zoomed-out clips.
-const MAX_CANVAS_WIDTH = 8192;
+// Overscan past the horizontal viewport edges so smooth scrolling doesn't
+// expose blank canvas edges before the next viewport sync.
+const VIEWPORT_OVERSCAN_PX = 256;
 
-export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = false, isComped = false, onOpenMidiClip }: Props) {
+// Hard safety cap for a single canvas slice raster width.
+const MAX_CANVAS_WIDTH = 4096;
+
+export default function ClipBlock({
+  clip,
+  showTakeLanes = false,
+  isActiveTake = false,
+  isComped = false,
+  viewportLeft,
+  viewportWidth,
+  onOpenMidiClip,
+  onContextMenu,
+}: Props) {
   const isMidiClip = clip.kind === 'midi';
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pixelsPerBeat = usePixelsPerBeat();
@@ -89,6 +103,7 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
 
   // Handle pointer down for selection and drag
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     if (isTrimming || isFading) return;
     
     // Check if Alt key is pressed to enter slip mode
@@ -424,6 +439,18 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
   const effectiveDurationBeats = isTrimming ? trimDurationBeats : clip.durationBeats;
   const effectiveWidth = Math.max(1, Math.round(effectiveDurationBeats * pixelsPerBeat));
 
+  // Visible slice of this clip within the horizontal scroll viewport (plus
+  // overscan). Rendering only the visible slice keeps the waveform 1:1 sharp
+  // even when a long clip is zoomed in to 100,000+ px wide.
+  const clipLeftPx = effectiveStartBeat * pixelsPerBeat;
+  const sliceLeftPx = viewportLeft !== undefined && viewportWidth !== undefined
+    ? Math.max(0, Math.floor(viewportLeft - VIEWPORT_OVERSCAN_PX - clipLeftPx))
+    : 0;
+  const sliceRightPx = viewportLeft !== undefined && viewportWidth !== undefined
+    ? Math.min(effectiveWidth, Math.ceil(viewportLeft + viewportWidth + VIEWPORT_OVERSCAN_PX - clipLeftPx))
+    : effectiveWidth;
+  const sliceWidthPx = Math.max(0, sliceRightPx - sliceLeftPx);
+
   // Fade handle positions: each handle rides the end of its fade line, so
   // once a fade is set its tip becomes the pickup point (the clip corner
   // when no fade is set).
@@ -431,7 +458,7 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
   const fadeOutPx = effectiveDurationBeats > 0 ? (effectiveFadeOut / effectiveDurationBeats) * effectiveWidth : 0;
 
   useEffect(() => {
-    if (isMidiClip) return;
+    if (isMidiClip || sliceWidthPx === 0) return;
     const canvas = canvasRef.current;
     const bufferId = clip.audioBufferId;
     if (!canvas || !bufferId) return;
@@ -440,15 +467,11 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
       const buffer = getBuffer(bufferId);
       if (!buffer) return false;
 
-      // Match the raster to the element's actual displayed size, so the CSS
-      // width/height stretch never rescales the drawing. Without this, the
-      // fixed 40px raster is stretched to the clip's real height and the
-      // waveform appears vertically zoomed (only its tops visible).
+      // Match the raster 1:1 to the visible slice's displayed DPR size.
       const dpr = window.devicePixelRatio || 1;
-      const cssWidth = Math.min(effectiveWidth, MAX_CANVAS_WIDTH);
-      const cssHeight = Math.max(1, Math.round(canvas.getBoundingClientRect().height || canvas.height / dpr));
-      const rasterWidth = Math.min(8192, Math.max(1, Math.round(cssWidth * dpr)));
-      const rasterHeight = Math.min(4096, Math.max(1, Math.round(cssHeight * dpr)));
+      const cssHeight = Math.max(1, Math.round(canvas.getBoundingClientRect().height || 40));
+      const rasterWidth = Math.min(MAX_CANVAS_WIDTH, Math.max(1, Math.round(sliceWidthPx * dpr)));
+      const rasterHeight = Math.min(1024, Math.max(1, Math.round(cssHeight * dpr)));
       if (canvas.width !== rasterWidth || canvas.height !== rasterHeight) {
         canvas.width = rasterWidth;
         canvas.height = rasterHeight;
@@ -464,20 +487,34 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
         fadeOutDuration: effectiveFadeOut,
       };
 
-      drawWaveform(canvas, buffer, effectiveClip, bpm);
+      drawWaveform(canvas, buffer, effectiveClip, bpm, effectiveWidth, sliceLeftPx, sliceWidthPx);
       return true;
     };
 
-    if (drawIfReady()) return;
+    // Coalesce rapid updates (e.g. Alt+wheel zoom ticks) into at most one
+    // redraw per animation frame while CSS stretches the existing bitmap live.
+    let rafId = 0;
+    let pollTimer: number | null = null;
+    rafId = window.requestAnimationFrame(() => {
+      rafId = 0;
+      if (drawIfReady()) return;
 
-    // The buffer can still be decoding: project restore hydrates buffers
-    // after the clips have already rendered, so the first draw attempt may
-    // run before the buffer exists. Poll until it lands, then draw once.
-    const timer = window.setInterval(() => {
-      if (drawIfReady()) window.clearInterval(timer);
-    }, 200);
-    return () => window.clearInterval(timer);
-  }, [isMidiClip, clip.audioBufferId, clip.clipGain, clip.fadeInType, clip.fadeOutType, effectiveFadeIn, effectiveFadeOut, effectiveWidth, effectiveBufferOffsetBeats, effectiveDurationBeats, bpm, isTrimming, isSlipping]);
+      // The buffer can still be decoding: project restore hydrates buffers
+      // after the clips have already rendered, so the first draw attempt may
+      // run before the buffer exists. Poll until it lands, then draw once.
+      pollTimer = window.setInterval(() => {
+        if (drawIfReady() && pollTimer !== null) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }, 200);
+    });
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+    };
+  }, [isMidiClip, clip.audioBufferId, clip.clipGain, clip.fadeInType, clip.fadeOutType, effectiveFadeIn, effectiveFadeOut, effectiveWidth, sliceLeftPx, sliceWidthPx, effectiveBufferOffsetBeats, effectiveDurationBeats, bpm, isTrimming, isSlipping, showTakeLanes]);
 
   return (
     <div
@@ -503,6 +540,12 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
         e.stopPropagation();
         onOpenMidiClip?.(clip.id, clip.trackId);
       } : undefined}
+      onContextMenu={(e) => {
+        if (!onContextMenu) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onContextMenu(e, clip);
+      }}
     >
       {/* Left trim handle */}
       <div
@@ -548,7 +591,15 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
           clipDurationBeats={effectiveDurationBeats}
         />
       ) : (
-        <canvas ref={canvasRef} className={styles.canvas} width={Math.min(effectiveWidth, MAX_CANVAS_WIDTH)} height={40} />
+        <div className={styles.canvasWrap}>
+          {sliceWidthPx > 0 && (
+            <canvas
+              ref={canvasRef}
+              className={styles.canvas}
+              style={{ left: sliceLeftPx, width: sliceWidthPx }}
+            />
+          )}
+        </div>
       )}
       {!isMidiClip && clip.clipGain !== undefined && clipGainDb !== 0 && (
         <span className={styles.gainBadge}>
@@ -559,22 +610,33 @@ export default function ClipBlock({ clip, showTakeLanes = false, isActiveTake = 
   );
 }
 
-function drawWaveform(canvas: HTMLCanvasElement, buffer: AudioBuffer, clip: Clip, bpm: number): void {
+function drawWaveform(
+  canvas: HTMLCanvasElement,
+  buffer: AudioBuffer,
+  clip: Clip,
+  bpm: number,
+  clipWidthPx: number,
+  sliceLeftPx: number,
+  sliceWidthPx: number,
+): void {
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx || clipWidthPx <= 0 || sliceWidthPx <= 0) return;
 
   const { width, height } = canvas;
-  const channels: Float32Array[] = [];
-  for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c));
-  const totalSamples = channels[0]?.length ?? 0;
+  const totalSamples = buffer.length;
   const sampleRate = buffer.sampleRate;
 
-  // Calculate the sample range for this clip's window
+  // Calculate the sample range for this clip's window and the visible slice
   const beatsToSamples = (beats: number) => beats * (sampleRate * 60) / bpm;
   const bufferOffsetSamples = beatsToSamples(clip.bufferOffsetBeats ?? 0);
   const clipDurationSamples = beatsToSamples(clip.durationBeats);
   const sampleStart = Math.max(0, Math.floor(bufferOffsetSamples));
   const clipSampleLength = Math.max(1, Math.floor(clipDurationSamples));
+
+  const sliceStartFrac = sliceLeftPx / clipWidthPx;
+  const sliceSpanFrac = sliceWidthPx / clipWidthPx;
+  const sliceSampleStart = sampleStart + sliceStartFrac * clipSampleLength;
+  const sliceSampleLength = sliceSpanFrac * clipSampleLength;
 
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
@@ -583,73 +645,136 @@ function drawWaveform(canvas: HTMLCanvasElement, buffer: AudioBuffer, clip: Clip
   // Scale the drawn amplitude by the clip's gain so louder clips read louder;
   // the canvas clips anything scaled past its bounds.
   const gain = clip.clipGain ?? 1;
-  for (let x = 0; x < width; x++) {
-    // Map canvas x position to sample range, in beat-space so the waveform
-    // stays time-aligned with the fades and playhead. Columns past the end
-    // of the audio draw nothing (empty tail), like classic DAWs.
-    const samplePosStart = sampleStart + Math.floor((x / width) * clipSampleLength);
-    const samplePosEnd = sampleStart + Math.floor(((x + 1) / width) * clipSampleLength);
 
-    let minVal = 0;
-    let maxVal = 0;
-    const from = Math.max(sampleStart, Math.min(samplePosStart, totalSamples - 1));
-    const to = Math.max(from + 1, Math.min(samplePosEnd, totalSamples));
-    for (let s = from; s < to; s++) {
-      for (const ch of channels) {
-        const v = ch[s] ?? 0;
-        if (v > maxVal) maxVal = v;
-        if (v < minVal) minVal = v;
+  const peaks = getWaveformPeaks(buffer);
+  const samplesPerPixel = sliceSampleLength / width;
+  const peakLevel = selectPeakLevel(peaks, samplesPerPixel);
+
+  ctx.beginPath();
+  if (peakLevel) {
+    const { blockSize, length: binCount, mins, maxs } = peakLevel;
+    for (let x = 0; x < width; x++) {
+      const samplePosStart = Math.floor(sliceSampleStart + (x / width) * sliceSampleLength);
+      if (samplePosStart >= totalSamples) break;
+      const samplePosEnd = Math.floor(sliceSampleStart + ((x + 1) / width) * sliceSampleLength);
+
+      const from = Math.max(sampleStart, Math.min(samplePosStart, totalSamples - 1));
+      const to = Math.max(from + 1, Math.min(samplePosEnd, totalSamples));
+      const binStart = Math.floor(from / blockSize);
+      const binEnd = Math.min(binCount, Math.max(binStart + 1, Math.ceil(to / blockSize)));
+
+      let minVal = 0;
+      let maxVal = 0;
+      for (let b = binStart; b < binEnd; b++) {
+        if (maxs[b] > maxVal) maxVal = maxs[b];
+        if (mins[b] < minVal) minVal = mins[b];
       }
-    }
-    if (samplePosStart >= totalSamples) continue;
-    const yTop = mid * (1 - maxVal * gain);
-    const yBot = mid * (1 - minVal * gain);
-    ctx.fillRect(x, yTop, 1, Math.max(1, yBot - yTop));
-  }
 
-  // Fade overlays: the shaded region under the fade curve plus the curve
-  // line itself, drawn with the same shape the audio envelope plays.
+      const yTop = mid * (1 - maxVal * gain);
+      const yBot = mid * (1 - minVal * gain);
+      ctx.rect(x, yTop, 1, Math.max(1, yBot - yTop));
+    }
+  } else {
+    // Deep zoom (< 256 samples/pixel): read raw PCM samples directly so
+    // transients render at exact 1:1 pixel accuracy.
+    const channels: Float32Array[] = [];
+    for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c));
+    const connectNeighbors = samplesPerPixel < 2;
+    for (let x = 0; x < width; x++) {
+      const samplePosStart = Math.floor(sliceSampleStart + (x / width) * sliceSampleLength);
+      if (samplePosStart >= totalSamples) break;
+      const samplePosEnd = Math.floor(sliceSampleStart + ((x + 1) / width) * sliceSampleLength);
+
+      const from = Math.max(sampleStart, Math.min(samplePosStart, totalSamples - 1));
+      const to = Math.max(from + 1, Math.min(samplePosEnd, totalSamples));
+      const scanFrom = connectNeighbors ? Math.max(sampleStart, from - 1) : from;
+
+      let minVal = Infinity;
+      let maxVal = -Infinity;
+      for (let c = 0; c < channels.length; c++) {
+        const ch = channels[c];
+        for (let s = scanFrom; s < to; s++) {
+          const v = ch[s];
+          if (v > maxVal) maxVal = v;
+          if (v < minVal) minVal = v;
+        }
+      }
+      if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) continue;
+      if (!connectNeighbors) {
+        if (minVal > 0) minVal = 0;
+        if (maxVal < 0) maxVal = 0;
+      }
+      const yTop = mid * (1 - maxVal * gain);
+      const yBot = mid * (1 - minVal * gain);
+      ctx.rect(x, yTop, 1, Math.max(1, yBot - yTop));
+    }
+  }
+  ctx.fill();
+
+  // Fade overlays: render only the portion intersecting this visible slice.
   const fadeInBeats = Math.min(clip.fadeInDuration ?? 0, clip.durationBeats);
   const fadeOutBeats = Math.min(clip.fadeOutDuration ?? 0, clip.durationBeats);
   const fadeInCurve: FadeType = clip.fadeInType ?? 'exponential';
   const fadeOutCurve: FadeType = clip.fadeOutType ?? 'exponential';
+  const sliceRightPx = sliceLeftPx + sliceWidthPx;
   ctx.lineWidth = 1;
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
   ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
   if (fadeInBeats > 0 && clip.durationBeats > 0) {
-    const fadeWidth = Math.max(1, (fadeInBeats / clip.durationBeats) * width);
-    const points: [number, number][] = [];
-    for (let x = 0; x <= fadeWidth; x++) {
-      const v = fadeCurveValueAt(fadeInCurve, 'in', x / fadeWidth);
-      points.push([x, height * (1 - v)]);
+    const fadeInWidthPx = (fadeInBeats / clip.durationBeats) * clipWidthPx;
+    const visStart = Math.max(0, sliceLeftPx);
+    const visEnd = Math.min(fadeInWidthPx, sliceRightPx);
+    if (visEnd > visStart) {
+      const cxStart = Math.max(0, Math.floor(((visStart - sliceLeftPx) / sliceWidthPx) * width));
+      const cxEnd = Math.min(width, Math.ceil(((visEnd - sliceLeftPx) / sliceWidthPx) * width));
+      const points: [number, number][] = [];
+      for (let cx = cxStart; cx <= cxEnd; cx++) {
+        const clipX = sliceLeftPx + (cx / width) * sliceWidthPx;
+        const t = Math.min(1, Math.max(0, clipX / fadeInWidthPx));
+        const v = fadeCurveValueAt(fadeInCurve, 'in', t);
+        points.push([cx, height * (1 - v)]);
+      }
+      if (points.length > 0) {
+        ctx.beginPath();
+        ctx.moveTo(cxStart, 0);
+        for (const [x, y] of points) ctx.lineTo(x, y);
+        ctx.lineTo(cxEnd, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(points[0][0], points[0][1]);
+        for (const [x, y] of points) ctx.lineTo(x, y);
+        ctx.stroke();
+      }
     }
-    ctx.beginPath();
-    ctx.moveTo(0, height);
-    for (const [x, y] of points) ctx.lineTo(x, y);
-    ctx.lineTo(0, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(points[0][0], points[0][1]);
-    for (const [x, y] of points) ctx.lineTo(x, y);
-    ctx.stroke();
   }
   if (fadeOutBeats > 0 && clip.durationBeats > 0) {
-    const fadeWidth = Math.max(1, (fadeOutBeats / clip.durationBeats) * width);
-    const points: [number, number][] = [];
-    for (let i = 0; i <= fadeWidth; i++) {
-      const v = fadeCurveValueAt(fadeOutCurve, 'out', i / fadeWidth);
-      points.push([width - fadeWidth + i, height * (1 - v)]);
+    const fadeOutWidthPx = (fadeOutBeats / clip.durationBeats) * clipWidthPx;
+    const fadeOutStartPx = clipWidthPx - fadeOutWidthPx;
+    const visStart = Math.max(fadeOutStartPx, sliceLeftPx);
+    const visEnd = Math.min(clipWidthPx, sliceRightPx);
+    if (visEnd > visStart) {
+      const cxStart = Math.max(0, Math.floor(((visStart - sliceLeftPx) / sliceWidthPx) * width));
+      const cxEnd = Math.min(width, Math.ceil(((visEnd - sliceLeftPx) / sliceWidthPx) * width));
+      const points: [number, number][] = [];
+      for (let cx = cxStart; cx <= cxEnd; cx++) {
+        const clipX = sliceLeftPx + (cx / width) * sliceWidthPx;
+        const t = Math.min(1, Math.max(0, (clipX - fadeOutStartPx) / fadeOutWidthPx));
+        const v = fadeCurveValueAt(fadeOutCurve, 'out', t);
+        points.push([cx, height * (1 - v)]);
+      }
+      if (points.length > 0) {
+        ctx.beginPath();
+        ctx.moveTo(cxStart, 0);
+        for (const [x, y] of points) ctx.lineTo(x, y);
+        ctx.lineTo(cxEnd, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(points[0][0], points[0][1]);
+        for (const [x, y] of points) ctx.lineTo(x, y);
+        ctx.stroke();
+      }
     }
-    ctx.beginPath();
-    ctx.moveTo(width - fadeWidth, 0);
-    for (const [x, y] of points) ctx.lineTo(x, y);
-    ctx.lineTo(width, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(points[0][0], points[0][1]);
-    for (const [x, y] of points) ctx.lineTo(x, y);
-    ctx.stroke();
   }
 }

@@ -63,6 +63,7 @@ export interface TrackState {
   undo: () => void;
   redo: () => void;
   adjustSelectedClipGain: (deltaDb: number) => void;
+  setClipGainDb: (clipId: string, gainDb: number) => void;
   resetSelectedClipGain: () => void;
   endClipGainSession: () => void;
   setClipFadeIn: (clipId: string, durationBeats: number) => void;
@@ -1041,6 +1042,33 @@ export const useTrackStore = create<TrackState>((set) => ({
       if (!didAdjust) return state;
       // One undo snapshot per consecutive adjustment session, pushed on the
       // first keypress; later keypresses in the same burst only move gains.
+      return {
+        tracks,
+        undoStack: state.clipGainSessionActive ? state.undoStack : [...state.undoStack, state.tracks],
+        redoStack: state.clipGainSessionActive ? state.redoStack : [],
+        clipGainSessionActive: true,
+      };
+    });
+  },
+
+  setClipGainDb: (clipId, gainDb) => {
+    set((state) => {
+      if (!Number.isFinite(gainDb)) return state;
+      const clampedDb = Math.round(Math.min(MAX_CLIP_GAIN_DB, Math.max(MIN_CLIP_GAIN_DB, gainDb)) * 10) / 10;
+      const nextGain = clampedDb === 0 ? 1 : dbToClipGain(clampedDb);
+
+      let didChange = false;
+      const tracks = state.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) => {
+          if (clip.id !== clipId) return clip;
+          if (clipGainToDb(clip.clipGain) === clampedDb) return clip;
+          didChange = true;
+          return { ...clip, clipGain: nextGain };
+        }),
+      }));
+
+      if (!didChange) return state;
       return {
         tracks,
         undoStack: state.clipGainSessionActive ? state.undoStack : [...state.undoStack, state.tracks],

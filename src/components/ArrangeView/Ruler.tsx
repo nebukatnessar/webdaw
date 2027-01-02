@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import type { RefObject } from 'react';
 import styles from './ArrangeView.module.css';
 import { useTransportStore } from '../../store/transportStore';
@@ -14,7 +14,42 @@ interface Props {
 }
 
 export default function Ruler({ scrollRef, pixelsPerBeat, totalBars }: Props) {
-  const bars = Array.from({ length: totalBars }, (_, i) => i);
+  const [viewport, setViewport] = useState({ scrollLeft: 0, width: 1600 });
+
+  // Track horizontal scroll & viewport width so the ruler only renders the
+  // visible bar range instead of thousands of DOM ticks across long songs.
+  useEffect(() => {
+    const scrollEl = scrollRef.current;
+    if (!scrollEl) return;
+
+    let rafId = 0;
+    const syncViewport = () => {
+      rafId = 0;
+      const nextLeft = scrollEl.scrollLeft;
+      const nextWidth = scrollEl.clientWidth || 1600;
+      setViewport((prev) =>
+        prev.scrollLeft === nextLeft && prev.width === nextWidth
+          ? prev
+          : { scrollLeft: nextLeft, width: nextWidth },
+      );
+    };
+
+    const scheduleSync = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(syncViewport);
+    };
+
+    syncViewport();
+    scrollEl.addEventListener('scroll', scheduleSync, { passive: true });
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
+    observer?.observe(scrollEl);
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      scrollEl.removeEventListener('scroll', scheduleSync);
+      observer?.disconnect();
+    };
+  }, [scrollRef]);
+
   const setPlayheadBeats = useTransportStore((s) => s.setPlayheadBeats);
   const setSelection = useTransportStore((s) => s.setSelection);
   const clearSelection = useTransportStore((s) => s.clearSelection);
@@ -154,11 +189,18 @@ export default function Ruler({ scrollRef, pixelsPerBeat, totalBars }: Props) {
     // Don't create or clear selection on simple click
   }, [isMultiTakeRecording, scrollRef, pixelsPerBeat, relocatePlayhead]);
 
-  // Compute the width of a bar in pixels
+  // Compute the width of a bar in pixels and the visible bar range
   const barWidth = BEATS_PER_BAR * pixelsPerBeat;
+  const startBar = Math.max(0, Math.floor(viewport.scrollLeft / barWidth) - 1);
+  const endBar = Math.min(totalBars - 1, Math.ceil((viewport.scrollLeft + viewport.width) / barWidth) + 1);
+  const visibleBars: number[] = [];
+  for (let b = startBar; b <= endBar; b++) visibleBars.push(b);
 
-  // Number of subdivisions per beat (rounded to nearest integer)
+  // Skip dense ticks/labels when zoomed far out so DOM count stays tiny
+  const labelStep = barWidth < 14 ? 4 : barWidth < 28 ? 2 : 1;
+  const showBeatTicks = pixelsPerBeat >= 6;
   const subdivisionsPerBeat = Math.round(1 / gridDivisionBeats);
+  const showSubTicks = gridDivisionBeats < 1 && gridDivisionBeats * pixelsPerBeat >= 5;
 
   return (
     <div 
@@ -171,18 +213,20 @@ export default function Ruler({ scrollRef, pixelsPerBeat, totalBars }: Props) {
       style={{ cursor: isMultiTakeRecording ? 'not-allowed' : isDragging ? 'ew-resize' : 'pointer' }}
     >
       {/* Bar labels */}
-      {bars.map((bar) => (
-        <div 
-          key={`bar-label-${bar}`}
-          className={styles.rulerCell}
-          style={{ left: bar * barWidth }}
-        >
-          {bar + 1}
-        </div>
+      {visibleBars.map((bar) => (
+        bar % labelStep === 0 ? (
+          <div 
+            key={`bar-label-${bar}`}
+            className={styles.rulerCell}
+            style={{ left: bar * barWidth }}
+          >
+            {bar + 1}
+          </div>
+        ) : null
       ))}
 
       {/* Beat ticks */}
-      {bars.map((bar) => (
+      {showBeatTicks && visibleBars.map((bar) => (
         Array.from({ length: BEATS_PER_BAR }, (_, beat) => {
           // Skip the first beat of each bar (it's covered by the bar tick)
           if (beat === 0) return null;
@@ -198,29 +242,26 @@ export default function Ruler({ scrollRef, pixelsPerBeat, totalBars }: Props) {
       ))}
 
       {/* Subdivision ticks */}
-      {bars.map((bar) => (
+      {showSubTicks && visibleBars.map((bar) => (
         Array.from({ length: BEATS_PER_BAR }, (_, beat) => {
           const subTicks = [];
-          // Only render subdivision ticks if gridDivisionBeats is finer than a beat
-          if (gridDivisionBeats < 1) {
-            for (let sub = 1; sub < subdivisionsPerBeat; sub++) {
-              const subBeat = beat + sub * gridDivisionBeats;
-              const left = (bar * BEATS_PER_BAR + subBeat) * pixelsPerBeat;
-              subTicks.push(
-                <div 
-                  key={`sub-tick-${bar}-${beat}-${sub}`}
-                  className={styles.rulerTickSub}
-                  style={{ left }}
-                />
-              );
-            }
+          for (let sub = 1; sub < subdivisionsPerBeat; sub++) {
+            const subBeat = beat + sub * gridDivisionBeats;
+            const left = (bar * BEATS_PER_BAR + subBeat) * pixelsPerBeat;
+            subTicks.push(
+              <div 
+                key={`sub-tick-${bar}-${beat}-${sub}`}
+                className={styles.rulerTickSub}
+                style={{ left }}
+              />
+            );
           }
           return subTicks;
         })
       ))}
 
       {/* Bar start ticks (tallest) */}
-      {bars.map((bar) => (
+      {visibleBars.map((bar) => (
         <div 
           key={`bar-tick-${bar}`}
           className={styles.rulerTickBar}

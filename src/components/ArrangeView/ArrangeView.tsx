@@ -1,15 +1,17 @@
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { RefObject } from 'react';
 import styles from './ArrangeView.module.css';
 import useTrackStore, { type TrackState } from '../../store/trackStore';
 import { useTransportStore, usePixelsPerBeat } from '../../store/transportStore';
-import { BEATS_PER_BAR, MIN_TOTAL_BARS, TIMELINE_MARGIN_BARS } from '../../constants';
+import { BASE_PIXELS_PER_BEAT, BEATS_PER_BAR, MIN_TOTAL_BARS, TIMELINE_MARGIN_BARS } from '../../constants';
 import * as engine from '../../audio/engine';
 import { getActiveTakeNumber, getTrackDisplayHeight, groupTakes } from '../../audio/takes';
 import ClipBlock from './ClipBlock';
+import ClipContextMenu, { type ClipContextMenuState } from './ClipContextMenu';
 import MidiMiniRoll from './MidiMiniRoll';
 import Ruler from './Ruler';
 import { useMidiStore } from '../../store/midiStore';
+import type { Clip } from '../../types/daw';
 
 interface Props {
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -28,6 +30,7 @@ export default function ArrangeView({ scrollRef, onScroll, onOpenMidiClip }: Pro
   const moveClip = useTrackStore((s: TrackState) => s.moveClip);
   const selectTrack = useTrackStore((s: TrackState) => s.selectTrack);
   const selectedTrackIds = useTrackStore((s: TrackState) => s.selectedTrackIds);
+  const selectedClipIds = useTrackStore((s: TrackState) => s.selectedClipIds);
   const activeTrackId = useTrackStore((s: TrackState) => s.activeTrackId);
   const clearClipSelection = useTrackStore((s: TrackState) => s.clearSelectedClips);
   const playheadBeats = useTransportStore((s) => s.playheadBeats);
@@ -39,6 +42,84 @@ export default function ArrangeView({ scrollRef, onScroll, onOpenMidiClip }: Pro
   const selectionStart = useTransportStore((s) => s.selectionStart);
   const selectionEnd = useTransportStore((s) => s.selectionEnd);
   const [dragOverTrackId, setDragOverTrackId] = useState<string | null>(null);
+  const [clipMenu, setClipMenu] = useState<ClipContextMenuState | null>(null);
+  const [viewport, setViewport] = useState({ left: 0, width: 1600 });
+  const pendingZoomAnchorRef = useRef<{ beat: number; cursorOffsetX: number } | null>(null);
+
+  // Track the horizontal scroll viewport so zoomed-in clips only rasterize
+  // their visible slice (keeping 1:1 transient detail at any zoom level).
+  useEffect(() => {
+    const scrollEl = scrollRef.current;
+    if (!scrollEl) return;
+
+    let rafId = 0;
+    const syncViewport = () => {
+      rafId = 0;
+      const nextLeft = scrollEl.scrollLeft;
+      const nextWidth = scrollEl.clientWidth || 1600;
+      setViewport((prev) => {
+        const movedEnough =
+          Math.abs(nextLeft - prev.left) >= 128 ||
+          (nextLeft === 0 && prev.left !== 0);
+        if (!movedEnough && nextWidth === prev.width) return prev;
+        return { left: nextLeft, width: nextWidth };
+      });
+    };
+
+    const scheduleSync = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(syncViewport);
+    };
+
+    syncViewport();
+    scrollEl.addEventListener('scroll', scheduleSync, { passive: true });
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
+    observer?.observe(scrollEl);
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      scrollEl.removeEventListener('scroll', scheduleSync);
+      observer?.disconnect();
+    };
+  }, [scrollRef]);
+
+  const handleClipContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>, clip: Clip) => {
+    // Select the right-clicked clip if it isn't already part of the selection,
+    // preserving multi-clip selections when right-clicking inside them.
+    const store = useTrackStore.getState();
+    if (!store.selectedClipIds.includes(clip.id)) {
+      store.selectClip(clip.id, false);
+    }
+    if (!store.selectedTrackIds.includes(clip.trackId)) {
+      store.selectTrack(clip.trackId, 'replace');
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    let clickBeat = clip.startBeat + (e.clientX - rect.left) / pixelsPerBeat;
+    if (isSnapEnabled && gridDivisionBeats > 0) {
+      const snapped = Math.round(clickBeat / gridDivisionBeats) * gridDivisionBeats;
+      if (snapped > clip.startBeat && snapped < clip.startBeat + clip.durationBeats) {
+        clickBeat = snapped;
+      }
+    }
+
+    setClipMenu({
+      clipId: clip.id,
+      trackId: clip.trackId,
+      x: e.clientX,
+      y: e.clientY,
+      clickBeat,
+    });
+  }, [pixelsPerBeat, isSnapEnabled, gridDivisionBeats]);
+
+  const closeClipMenu = useCallback(() => {
+    setClipMenu(null);
+  }, []);
+
+  const contextMenuClip = useMemo(() => {
+    if (!clipMenu) return null;
+    const track = tracks.find((t) => t.id === clipMenu.trackId);
+    return track?.clips.find((c) => c.id === clipMenu.clipId) ?? null;
+  }, [clipMenu, tracks]);
 
   // Timeline length grows to fit the furthest clip instead of truncating at
   // a fixed bar count - short/empty projects still get a sane minimum.
@@ -70,14 +151,68 @@ export default function ArrangeView({ scrollRef, onScroll, onOpenMidiClip }: Pro
     }
   }, [isPlaying, playheadBeats, pixelsPerBeat, scrollRef]);
 
-  const handleWheel = useCallback((e: React.WheelEvent) => {
-    if (e.altKey) {
+  // Non-passive Alt+wheel zoom so preventDefault actually stops page scroll,
+  // coalesced to once per animation frame and anchored to the beat under the cursor.
+  useEffect(() => {
+    const scrollEl = scrollRef.current;
+    if (!scrollEl) return;
+
+    let rafId = 0;
+    let pendingFactor = 1;
+    let lastClientX = 0;
+
+    const flushZoom = () => {
+      rafId = 0;
+      const factor = pendingFactor;
+      pendingFactor = 1;
+      if (factor === 1) return;
+
+      const store = useTransportStore.getState();
+      const oldZoom = store.zoomLevel;
+      const oldPpb = BASE_PIXELS_PER_BEAT * oldZoom;
+      const rect = scrollEl.getBoundingClientRect();
+      const cursorOffsetX = lastClientX - rect.left;
+      const beatUnderCursor = (scrollEl.scrollLeft + cursorOffsetX) / oldPpb;
+
+      pendingZoomAnchorRef.current = { beat: beatUnderCursor, cursorOffsetX };
+      setZoomLevel(oldZoom * factor);
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.altKey) return;
       e.preventDefault();
-      const delta = e.deltaY > 0 ? 0.9 : 1.1; // Scroll down = zoom out, scroll up = zoom in
-      const newZoom = useTransportStore.getState().zoomLevel * delta;
-      setZoomLevel(newZoom);
+      pendingFactor *= e.deltaY > 0 ? 0.9 : 1.1;
+      lastClientX = e.clientX;
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(flushZoom);
+      }
+    };
+
+    scrollEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      scrollEl.removeEventListener('wheel', onWheel);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [scrollRef, setZoomLevel]);
+
+  // Restore the beat under the cursor after React commits the new timeline width,
+  // and refresh the viewport slice immediately for the new zoom/scroll position.
+  useLayoutEffect(() => {
+    const scrollEl = scrollRef.current;
+    if (!scrollEl) return;
+    const anchor = pendingZoomAnchorRef.current;
+    if (anchor) {
+      pendingZoomAnchorRef.current = null;
+      scrollEl.scrollLeft = Math.max(0, anchor.beat * pixelsPerBeat - anchor.cursorOffsetX);
     }
-  }, [setZoomLevel]);
+    const nextLeft = scrollEl.scrollLeft;
+    const nextWidth = scrollEl.clientWidth || 1600;
+    setViewport((prev) =>
+      prev.left === nextLeft && prev.width === nextWidth
+        ? prev
+        : { left: nextLeft, width: nextWidth },
+    );
+  }, [pixelsPerBeat, scrollRef]);
 
   // Handle lane click for track selection and clip selection clearing
   const handleLaneClick = (e: React.MouseEvent, trackId: string) => {
@@ -248,7 +383,7 @@ export default function ArrangeView({ scrollRef, onScroll, onOpenMidiClip }: Pro
     <div className={styles.outer}>
       <div className={styles.scroll} ref={scrollRef} onScroll={onScroll}>
         {/* Content container — full timeline width */}
-        <div className={styles.inner} style={{ width: totalWidth }} onWheel={handleWheel}>
+        <div className={styles.inner} style={{ width: totalWidth }}>
 
           {/* Ruler: sticky vertically, scrolls horizontally with content */}
           <Ruler pixelsPerBeat={pixelsPerBeat} scrollRef={scrollRef} totalBars={totalBars} />
@@ -344,7 +479,10 @@ export default function ArrangeView({ scrollRef, onScroll, onOpenMidiClip }: Pro
                           : clip.takeNumber === activeTakeNumbers.get(clip.takeGroupId)
                       ) : false}
                       isComped={!!clip.comped}
+                      viewportLeft={viewport.left}
+                      viewportWidth={viewport.width}
                       onOpenMidiClip={onOpenMidiClip}
+                      onContextMenu={handleClipContextMenu}
                     />
                   ))}
                 </div>
@@ -380,6 +518,16 @@ export default function ArrangeView({ scrollRef, onScroll, onOpenMidiClip }: Pro
           </div>
         </div>
       </div>
+      {clipMenu && contextMenuClip && (
+        <ClipContextMenu
+          key={`${clipMenu.clipId}-${clipMenu.x}-${clipMenu.y}`}
+          menu={clipMenu}
+          clip={contextMenuClip}
+          selectedCount={selectedClipIds.length}
+          onClose={closeClipMenu}
+          onOpenMidiClip={onOpenMidiClip}
+        />
+      )}
     </div>
   );
 }
