@@ -132,7 +132,10 @@ function createReverbChain(ctx: BaseAudioContext, settings: ReverbSettings): Rev
 
 function updateReverbChain(chain: ReverbChain, settings: ReverbSettings, ctx: BaseAudioContext): void {
   chain.preDelay.delayTime.value = settings.preDelay / 1000;
-  chain.convolver.buffer = getIR(ctx, settings.roomType, settings.decay, settings.damping);
+  const ir = getIR(ctx, settings.roomType, settings.decay, settings.damping);
+  if (chain.convolver.buffer !== ir) {
+    chain.convolver.buffer = ir;
+  }
   const dampingFreq = 1000 + (19000 * (1 - settings.damping));
   chain.dampingFilter.frequency.value = dampingFreq;
   chain.dampingFilter.Q.value = 0.5;
@@ -204,6 +207,85 @@ export function clearIRCache(): void {
 // ========== Bundled IR functions ==========
 
 /**
+ * Strips leading silence (baked-in pre-delay) and dead noise-floor tails from
+ * a decoded impulse response so the wet signal starts in sync with the dry
+ * signal at 0 ms pre-delay and ConvolverNode doesn't waste FFT work on silent
+ * tails.
+ */
+function trimIR(ctx: BaseAudioContext, buffer: AudioBuffer): AudioBuffer {
+  const numChannels = buffer.numberOfChannels;
+  const length = buffer.length;
+  const sr = buffer.sampleRate;
+  if (length === 0) return buffer;
+
+  const channels: Float32Array[] = [];
+  let peak = 0;
+  for (let c = 0; c < numChannels; c++) {
+    const ch = buffer.getChannelData(c);
+    channels.push(ch);
+    for (let i = 0; i < length; i++) {
+      const a = Math.abs(ch[i]);
+      if (a > peak) peak = a;
+    }
+  }
+  if (peak === 0) return buffer;
+
+  // Trim leading silence up to the onset (-40 dB below peak), keeping a tiny
+  // 0.25 ms margin so the initial transient isn't clipped.
+  const startThreshold = peak * 0.01;
+  let start = 0;
+  for (let i = 0; i < length; i++) {
+    let m = 0;
+    for (let c = 0; c < numChannels; c++) {
+      const a = Math.abs(channels[c][i]);
+      if (a > m) m = a;
+    }
+    if (m >= startThreshold) {
+      start = Math.max(0, i - Math.floor(sr * 0.00025));
+      break;
+    }
+  }
+
+  // Trim trailing silence/noise floor once energy stays below -66 dB for 0.5 s
+  // (avoids keeping 40+ seconds of room-tone floor or stray end-of-file clicks).
+  const tailThreshold = peak * 0.0005;
+  const quietRunRequired = Math.floor(sr * 0.5);
+  let quietRun = 0;
+  let end = length;
+  for (let i = start; i < length; i++) {
+    let m = 0;
+    for (let c = 0; c < numChannels; c++) {
+      const a = Math.abs(channels[c][i]);
+      if (a > m) m = a;
+    }
+    if (m >= tailThreshold) {
+      quietRun = 0;
+    } else {
+      quietRun++;
+      if (quietRun >= quietRunRequired) {
+        end = Math.min(length, i - quietRun + Math.floor(sr * 0.1));
+        break;
+      }
+    }
+  }
+
+  const trimmedLen = Math.max(1, end - start);
+  if (start === 0 && trimmedLen === length) return buffer;
+
+  const trimmed = ctx.createBuffer(numChannels, trimmedLen, sr);
+  const fadeSamples = Math.min(Math.floor(sr * 0.02), Math.floor(trimmedLen / 4));
+  for (let c = 0; c < numChannels; c++) {
+    const src = channels[c];
+    const dst = trimmed.getChannelData(c);
+    dst.set(src.subarray(start, start + trimmedLen));
+    for (let i = 0; i < fadeSamples; i++) {
+      dst[trimmedLen - 1 - i] *= i / fadeSamples;
+    }
+  }
+  return trimmed;
+}
+
+/**
  * Load the IR WAVs shipped in public/ir/<RoomType>.wav. Call once after the
  * audio context is created. Chains created before a file finishes decoding
  * use the generated IR and are switched over once its bundled IR is ready.
@@ -219,7 +301,8 @@ export async function loadBundledIRs(ctx: BaseAudioContext): Promise<void> {
       const response = await fetch(`${base}ir/${roomType}.wav`);
       if (!response.ok) return;
       const arrayBuffer = await response.arrayBuffer();
-      const ir = await ctx.decodeAudioData(arrayBuffer);
+      const decoded = await ctx.decodeAudioData(arrayBuffer);
+      const ir = trimIR(ctx, decoded);
       bundledIRs.set(roomType, ir);
       for (const [trackId, chain] of reverbNodes) {
         if (chainRoomTypes.get(trackId) === roomType) {
