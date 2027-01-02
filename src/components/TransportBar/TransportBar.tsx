@@ -483,232 +483,336 @@ export default function TransportBar({ onTogglePianoRoll, pianoRollActive = fals
 
   return (
     <>
-      <div className={styles.bar}>
-        {/* Project buttons */}
-        <button
-          className={styles.btn + ' ' + styles.projectBtn}
-          onClick={() => setShowProjectDialog('new')}
-          aria-label="New Project"
-          title="New Project (Ctrl+N)"
-        >
-          📄 New
-        </button>
-        <button
-          className={styles.btn + ' ' + styles.projectBtn}
-          onClick={() => setShowProjectDialog('load')}
-          aria-label="Open Project"
-          title="Open Project (Ctrl+O)"
-        >
-          📂 Open
-        </button>
-        <button
-          className={styles.btn + ' ' + styles.projectBtn}
-          onClick={handleSaveClick}
-          aria-label="Save Project"
-          title={projectStore.currentProjectId ? 'Save Project (Ctrl+S)' : 'Save Project - choose a name (Ctrl+S)'}
-        >
-          💾 Save
-        </button>
+      <header className={styles.header}>
+        {/* Tier 1: Project lifecycle & global view/appearance bar */}
+        <div className={styles.menuBar}>
+          <div className={styles.menuGroup}>
+            <span className={styles.brand}>WebDAW</span>
+            <span className={styles.projectName} title="Current project">
+              {projectStore.currentProjectName}
+            </span>
+            <div className={styles.fileActions} role="group" aria-label="Project file actions">
+              <button
+                type="button"
+                className={styles.menuBtn}
+                onClick={() => setShowProjectDialog('new')}
+                aria-label="New Project"
+                title="New Project (Ctrl+N)"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <path d="M4 2h5l4 4v8H4z" />
+                  <path d="M9 2v4h4" />
+                </svg>
+                New
+              </button>
+              <button
+                type="button"
+                className={styles.menuBtn}
+                onClick={() => setShowProjectDialog('load')}
+                aria-label="Open Project"
+                title="Open Project (Ctrl+O)"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <path d="M2 4.5h4.5l1.5 1.5H14v7.5H2z" />
+                </svg>
+                Open
+              </button>
+              <button
+                type="button"
+                className={styles.menuBtn}
+                onClick={handleSaveClick}
+                aria-label="Save Project"
+                title={projectStore.currentProjectId ? 'Save Project (Ctrl+S)' : 'Save Project - choose a name (Ctrl+S)'}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <path d="M2.5 2.5h9l2 2v9h-11z" />
+                  <path d="M5 2.5v4h5v-4M5 13.5v-4h6v4" />
+                </svg>
+                Save
+              </button>
+              <button
+                type="button"
+                className={`${styles.menuBtn} ${styles.exportMenuBtn}`}
+                onClick={handleExport}
+                aria-label="Export WAV"
+                title="Export project as WAV"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <path d="M8 2.5v7.5M5 7l3 3 3-3M2.5 12v1.5h11V12" />
+                </svg>
+                Export
+              </button>
+            </div>
+          </div>
 
-        <span className={styles.projectName} title="Current project">
-          {projectStore.currentProjectName}
-        </span>
+          <div className={styles.menuGroup} role="group" aria-label="View and theme">
+            <button
+              type="button"
+              className={`${styles.menuBtn} ${pianoRollActive ? styles.active : ''}`}
+              onClick={onTogglePianoRoll}
+              disabled={!onTogglePianoRoll}
+              aria-label="Toggle piano roll"
+              aria-pressed={pianoRollActive}
+              title="Toggle the MIDI piano roll editor (or double-click a MIDI item)"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="1" />
+                <path d="M6 2.5v11M10 2.5v11" />
+                <path d="M4.8 2.5v6.5h2.4V2.5M8.8 2.5v6.5h2.4V2.5" fill="currentColor" stroke="none" />
+              </svg>
+              Piano Roll
+            </button>
+            <span className={styles.divider} role="separator" aria-orientation="vertical" />
+            <button
+              type="button"
+              className={`${styles.menuBtn} ${styles.themeBtn}`}
+              onClick={handleToggleTheme}
+              aria-label="Toggle Light/Dark Mode"
+              title="Toggle Light/Dark Mode"
+            >
+              {currentTheme === 'light' ? (
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <circle cx="8" cy="8" r="3" />
+                  <path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
+                </svg>
+              ) : (
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <path d="M12.5 10.2A5.2 5.2 0 0 1 5.8 3.5a5.5 5.5 0 1 0 6.7 6.7z" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className={`${styles.menuBtn} ${styles.themeBtn} ${highContrastEnabled ? styles.active : ''}`}
+              onClick={handleToggleHighContrast}
+              aria-label="Toggle High Contrast Mode"
+              aria-pressed={highContrastEnabled}
+              title="Toggle High Contrast Mode"
+            >
+              HC
+            </button>
+          </div>
+        </div>
 
-        <div className={styles.divider} />
+        {/* Tier 2: Transport, Clock/Grid LCD, Creation & Recording Setup */}
+        <div className={styles.bar} role="toolbar" aria-label="Transport and session controls">
+          {/* Track & MIDI item creation */}
+          <div className={styles.group} role="group" aria-label="Track and item creation">
+            <button
+              type="button"
+              className={styles.btn}
+              onClick={() => addTrack({
+                name: `Track ${tracks.length + 1}`,
+                muted: false,
+                soloed: false,
+                armed: false,
+                volume: 1,
+                pan: 0,
+                color: '#4f46e5',
+              })}
+            >
+              + Track
+            </button>
+            <button
+              type="button"
+              className={styles.btn}
+              disabled={tracks.length === 0}
+              onClick={() => {
+                const targetTrackId = activeTrackId ?? selectedTrackIds[0] ?? tracks[0]?.id;
+                if (!targetTrackId) return;
+                const hasSelection = selectionStart !== null && selectionEnd !== null && selectionEnd > selectionStart;
+                const startBeat = hasSelection
+                  ? selectionStart
+                  : (isSnapEnabled ? Math.round(playheadBeats / gridDivisionBeats) * gridDivisionBeats : playheadBeats);
+                const durationBeats = hasSelection ? selectionEnd - selectionStart : BEATS_PER_BAR;
+                createMidiClip(targetTrackId, startBeat, durationBeats);
+              }}
+              title="Insert a MIDI item on the active track at the time selection (or 1 bar at the playhead)"
+            >
+              + MIDI Item
+            </button>
+          </div>
 
-        <button
-          className={styles.btn + ' ' + (isPlaying ? styles.active : '')}
-          onClick={handlePlayPause}
-          aria-label={isPlaying ? 'Pause' : 'Play'}
-          title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-        >
-          {isPlaying ? '⏸' : '▶'}
-        </button>
-        <button
-          className={styles.btn}
-          onClick={handleStop}
-          aria-label="Stop"
-          title="Stop and return to start"
-        >
-          ■
-        </button>
-        <button
-          className={styles.btn + ' ' + (isRepeat ? styles.active : '')}
-          onClick={toggleRepeat}
-          disabled={isRecording && !!takeRecordingRef.current}
-          aria-label="Toggle repeat"
-          title="Toggle repeat mode"
-        >
-          ↻
-        </button>
-  
-        <button
-          className={styles.btn + ' ' + (isRecording ? styles.recording : isCountingIn ? styles.countingIn : '')}
-          onClick={handleRecordToggle}
-          disabled={isCountingIn || (!isRecording && !canRecord)}
-          aria-label={isRecording ? 'Stop Recording' : 'Record'}
-          title={
-            isRecording
-              ? 'Stop Recording'
-              : isCountingIn
-                ? 'Counting in…'
-                : canRecord
-                  ? 'Record'
-                  : armedTracks.length === 0
-                    ? 'Arm a track to record'
-                    : !selectedDeviceId && !permissionGranted
-                      ? 'Click to allow microphone access'
-                      : 'Record one take; enable repeat with a time selection to capture multiple passes'
-          }
-        >
-          {isCountingIn ? '⏳' : '⏺'}
-        </button>
-        
-        <button
-          className={styles.btn + ' ' + (isSnapEnabled ? styles.active : '')}
-          onClick={toggleSnap}
-          aria-label="Toggle snap"
-          title="Toggle snap to grid"
-        >
-          🧲
-        </button>
+          <span className={styles.divider} role="separator" aria-orientation="vertical" />
 
-        <select
-          className={styles.deviceSelect}
-          value={selectedDeviceId ?? ''}
-          onFocus={handleRequestMicPermission}
-          onChange={(e) => setSelectedDeviceId(e.target.value || null)}
-          aria-label="Recording input device"
-          title="Recording input device"
-        >
-          {inputDevices.length === 0 && <option value="">No input devices</option>}
-          {inputDevices.map((device, i) => (
-            <option key={device.deviceId} value={device.deviceId}>
-              {device.label || `Microphone ${i + 1}`}
-            </option>
-          ))}
-        </select>
+          {/* Transport playback & record cluster */}
+          <div className={styles.transportCluster} role="group" aria-label="Transport controls">
+            <button
+              type="button"
+              className={`${styles.transportBtn} ${isPlaying ? styles.active : ''}`}
+              onClick={handlePlayPause}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-pressed={isPlaying}
+              title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+            >
+              {isPlaying ? (
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <rect x="3.5" y="3" width="3.2" height="10" rx="0.6" />
+                  <rect x="9.3" y="3" width="3.2" height="10" rx="0.6" />
+                </svg>
+              ) : (
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <path d="M4 2.8v10.4l9-5.2z" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className={styles.transportBtn}
+              onClick={handleStop}
+              aria-label="Stop"
+              title="Stop and return to start"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <rect x="3" y="3" width="10" height="10" rx="1" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className={`${styles.transportBtn} ${isRepeat ? styles.active : ''}`}
+              onClick={toggleRepeat}
+              disabled={isRecording && !!takeRecordingRef.current}
+              aria-label="Toggle repeat"
+              aria-pressed={isRepeat}
+              title="Toggle repeat / loop mode"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12.5 5.5H4.5a2.5 2.5 0 0 0-2.5 2.5v.5" />
+                <path d="M10.5 3.5l2 2-2 2" />
+                <path d="M3.5 10.5h8a2.5 2.5 0 0 0 2.5-2.5v-.5" />
+                <path d="M5.5 12.5l-2-2 2-2" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className={`${styles.transportBtn} ${isRecording ? styles.recording : isCountingIn ? styles.countingIn : ''}`}
+              onClick={handleRecordToggle}
+              disabled={isCountingIn || (!isRecording && !canRecord)}
+              aria-label={isRecording ? 'Stop Recording' : 'Record'}
+              aria-pressed={isRecording}
+              title={
+                isRecording
+                  ? 'Stop Recording'
+                  : isCountingIn
+                    ? 'Counting in…'
+                    : canRecord
+                      ? 'Record'
+                      : armedTracks.length === 0
+                        ? 'Arm a track to record'
+                        : !selectedDeviceId && !permissionGranted
+                          ? 'Click to allow microphone access'
+                          : 'Record one take; enable repeat with a time selection to capture multiple passes'
+              }
+            >
+              {isCountingIn ? '⏳' : (
+                <svg width="12" height="12" viewBox="0 0 16 16" fill={isRecording ? 'currentColor' : '#e06c75'} aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.5" />
+                </svg>
+              )}
+            </button>
+          </div>
 
-        <label className={styles.countInLabel} title="Play a count-in before recording starts">
-          <input type="checkbox" checked={countInEnabled} onChange={toggleCountIn} />
-          Count-in
-        </label>
-        <input
-          type="number"
-          className={styles.countInBarsInput}
-          min={1}
-          max={8}
-          value={countInBars}
-          disabled={!countInEnabled}
-          onChange={(e) => setCountInBars(Number(e.target.value))}
-          title="Count-in length in bars"
-          aria-label="Count-in bars"
-        />
+          {/* Studio LCD Readout: Position, Tempo, Grid & Snap */}
+          <div className={styles.lcd} role="group" aria-label="Timeline clock">
+            <div className={styles.lcdCell}>
+              <span className={styles.bpmLabel}>Pos</span>
+              <span className={styles.position} aria-label="Position">
+                {bar}:{beat}
+              </span>
+            </div>
 
-        <span className={styles.position} aria-label="Position">
-          {bar}:{beat}
-        </span>
+            <span className={styles.lcdDivider} aria-hidden="true" />
 
-        <label className={styles.bpmLabel} htmlFor="bpm-input">BPM</label>
-        <input
-          id="bpm-input"
-          type="number"
-          className={styles.bpmInput}
-          value={bpm}
-          disabled={isRecording && !!takeRecordingRef.current}
-          min={20}
-          max={300}
-          onChange={(e) => setBpm(Number(e.target.value))}
-        />
+            <div className={styles.lcdCell}>
+              <label className={styles.bpmLabel} htmlFor="bpm-input">BPM</label>
+              <input
+                id="bpm-input"
+                type="number"
+                className={styles.bpmInput}
+                value={bpm}
+                disabled={isRecording && !!takeRecordingRef.current}
+                min={20}
+                max={300}
+                onChange={(e) => setBpm(Number(e.target.value))}
+              />
+              <button
+                type="button"
+                className={styles.lcdBtn}
+                onClick={handleDetectBpm}
+                disabled={detectingBpm}
+                title="Detect project tempo from audio"
+              >
+                {detectingBpm ? '…' : 'Detect'}
+              </button>
+            </div>
 
-        <button
-          className={styles.btn + ' ' + styles.detectBtn}
-          onClick={handleDetectBpm}
-          disabled={detectingBpm}
-          title="Detect project tempo from audio"
-        >
-          {detectingBpm ? 'Detecting…' : 'Detect'}
-        </button>
+            <span className={styles.lcdDivider} aria-hidden="true" />
 
-        <label className={styles.bpmLabel} htmlFor="grid-input">Grid</label>
-        <select
-          id="grid-input"
-          className={styles.bpmInput}
-          value={gridDivisionBeats}
-          onChange={(e) => setGridDivisionBeats(Number(e.target.value))}
-        >
-          <option value="4">Bar</option>
-          <option value="1">Beat</option>
-          <option value="0.5">1/8</option>
-          <option value="0.25">1/16</option>
-        </select>
+            <div className={styles.lcdCell}>
+              <label className={styles.bpmLabel} htmlFor="grid-input">Grid</label>
+              <select
+                id="grid-input"
+                className={styles.gridSelect}
+                value={gridDivisionBeats}
+                onChange={(e) => setGridDivisionBeats(Number(e.target.value))}
+              >
+                <option value="4">Bar</option>
+                <option value="1">Beat</option>
+                <option value="0.5">1/8</option>
+                <option value="0.25">1/16</option>
+              </select>
+              <button
+                type="button"
+                className={`${styles.lcdBtn} ${isSnapEnabled ? styles.active : ''}`}
+                onClick={toggleSnap}
+                aria-label="Toggle snap"
+                aria-pressed={isSnapEnabled}
+                title="Toggle snap to grid"
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                  <path d="M4 3v5a4 4 0 0 0 8 0V3" />
+                  <path d="M3 5h2M11 5h2" />
+                </svg>
+              </button>
+            </div>
+          </div>
 
-        <button className={styles.btn + ' ' + styles.exportBtn} onClick={handleExport} title="Export as WAV">
-          💾 Export
-        </button>
+          {/* Recording Input & Count-in */}
+          <div className={styles.recordingSetup} role="group" aria-label="Recording input and count-in">
+            <select
+              className={styles.deviceSelect}
+              value={selectedDeviceId ?? ''}
+              onFocus={handleRequestMicPermission}
+              onChange={(e) => setSelectedDeviceId(e.target.value || null)}
+              aria-label="Recording input device"
+              title="Recording input device"
+            >
+              {inputDevices.length === 0 && <option value="">No input devices</option>}
+              {inputDevices.map((device, i) => (
+                <option key={device.deviceId} value={device.deviceId}>
+                  {device.label || `Microphone ${i + 1}`}
+                </option>
+              ))}
+            </select>
 
-        <button
-          className={styles.btn + ' ' + styles.addTrackBtn}
-          onClick={() => addTrack({
-            name: `Track ${tracks.length + 1}`,
-            muted: false,
-            soloed: false,
-            armed: false,
-            volume: 1,
-            pan: 0,
-            color: '#4f46e5',
-          })}
-        >
-          + Track
-        </button>
-
-        <button
-          className={styles.btn}
-          disabled={tracks.length === 0}
-          onClick={() => {
-            const targetTrackId = activeTrackId ?? selectedTrackIds[0] ?? tracks[0]?.id;
-            if (!targetTrackId) return;
-            const hasSelection = selectionStart !== null && selectionEnd !== null && selectionEnd > selectionStart;
-            const startBeat = hasSelection
-              ? selectionStart
-              : (isSnapEnabled ? Math.round(playheadBeats / gridDivisionBeats) * gridDivisionBeats : playheadBeats);
-            const durationBeats = hasSelection ? selectionEnd - selectionStart : BEATS_PER_BAR;
-            createMidiClip(targetTrackId, startBeat, durationBeats);
-          }}
-          title="Insert a MIDI item on the active track at the time selection (or 1 bar at the playhead)"
-        >
-          + MIDI Item
-        </button>
-
-        <button
-          className={styles.btn + ' ' + (pianoRollActive ? styles.active : '')}
-          onClick={onTogglePianoRoll}
-          disabled={!onTogglePianoRoll}
-          aria-label="Toggle piano roll"
-          title="Toggle the MIDI piano roll editor (or double-click a MIDI item)"
-        >
-          🎹 Piano Roll
-        </button>
-
-        {/* Theme toggle buttons */}
-        <div className={styles.divider} />
-        <button
-          className={styles.btn + ' ' + styles.themeBtn}
-          onClick={handleToggleTheme}
-          aria-label="Toggle Light/Dark Mode"
-          title="Toggle Light/Dark Mode"
-        >
-          {currentTheme === 'light' ? '☀️' : '🌙'}
-        </button>
-        <button
-          className={styles.btn + ' ' + styles.themeBtn + ' ' + (highContrastEnabled ? styles.active : '')}
-          onClick={handleToggleHighContrast}
-          aria-label="Toggle High Contrast Mode"
-          title="Toggle High Contrast Mode"
-        >
-          HC
-        </button>
-      </div>
+            <label className={styles.countInLabel} title="Play a count-in before recording starts">
+              <input type="checkbox" checked={countInEnabled} onChange={toggleCountIn} />
+              Count-in
+            </label>
+            <input
+              type="number"
+              className={styles.countInBarsInput}
+              min={1}
+              max={8}
+              value={countInBars}
+              disabled={!countInEnabled}
+              onChange={(e) => setCountInBars(Number(e.target.value))}
+              title="Count-in length in bars"
+              aria-label="Count-in bars"
+            />
+          </div>
+        </div>
+      </header>
       
       {showExportDialog && (
         <ExportDialog
