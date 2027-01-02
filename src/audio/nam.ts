@@ -12,15 +12,41 @@ const DEFAULT_NAM_SETTINGS: NamSettings = {
 };
 
 const NAM_ASSETS_PATH = 'nam/';
+const NAM_MODELS_PATH = `${NAM_ASSETS_PATH}models/`;
 
-// Durable IndexedDB cache so loaded .nam models and cabinet IRs survive page
-// reloads without bloating Zustand undo history or localStorage.
+export interface BundledNamModel {
+  id: string;
+  name: string;
+  file: string;
+  includesCab: boolean;
+}
+
+export const BUNDLED_NAM_MODELS: readonly BundledNamModel[] = [
+  { id: 'builtin:american-clean', name: 'American Clean', file: 'american-clean.nam', includesCab: true },
+  { id: 'builtin:ac-crunch', name: 'AC Crunch', file: 'ac-crunch.nam', includesCab: true },
+  { id: 'builtin:british-2203', name: 'British 2203', file: 'british-2203.nam', includesCab: true },
+  { id: 'builtin:modern-metal', name: 'Modern Metal', file: 'modern-metal.nam', includesCab: true },
+  { id: 'builtin:bass', name: 'Bass', file: 'bass.nam', includesCab: true },
+] as const;
+
+export function getBundledNamModel(modelId?: string): BundledNamModel | undefined {
+  if (!modelId) return undefined;
+  return BUNDLED_NAM_MODELS.find((m) => m.id === modelId);
+}
+
+export function isBundledNamModelId(modelId?: string): boolean {
+  return getBundledNamModel(modelId) !== undefined;
+}
+
+// Durable IndexedDB cache so loaded custom .nam models and cabinet IRs survive
+// page reloads without bloating Zustand undo history or localStorage.
 const DB_NAME = 'webdaw-nam-cache';
 const DB_VERSION = 1;
 const MODELS_STORE = 'models';
 const IRS_STORE = 'irs';
 
 const modelJsonCache = new Map<string, string>();
+const bundledModelLoads = new Map<string, Promise<string>>();
 const irBytesCache = new Map<string, ArrayBuffer>();
 const irBufferCache = new Map<string, AudioBuffer>();
 
@@ -110,6 +136,7 @@ async function idbGet<T>(storeName: string, key: string): Promise<T | null> {
 
 /**
  * Validates that a .nam file parses as a JSON object containing model weights
+ * (either top-level `weights` or v0.7+ `SlimmableContainer` submodel weights)
  * and architecture metadata before saving it into the cache.
  */
 export function validateNamModelJson(json: string): void {
@@ -123,9 +150,26 @@ export function validateNamModelJson(json: string): void {
     throw new Error('Invalid .nam file: expected a JSON object.');
   }
   const obj = parsed as Record<string, unknown>;
-  if (!('architecture' in obj) || !Array.isArray(obj.weights)) {
+  if (typeof obj.architecture !== 'string' || !obj.architecture) {
     throw new Error('Invalid .nam file: missing "architecture" or "weights".');
   }
+  if (Array.isArray(obj.weights)) {
+    return;
+  }
+  // v0.7+ SlimmableContainer models store weights on each submodel instead of top-level.
+  const config = obj.config as Record<string, unknown> | undefined;
+  const submodels = config?.submodels;
+  if (
+    Array.isArray(submodels) &&
+    submodels.length > 0 &&
+    submodels.every((entry) => {
+      const sub = (entry as Record<string, unknown> | null)?.model as Record<string, unknown> | undefined;
+      return !!sub && Array.isArray(sub.weights);
+    })
+  ) {
+    return;
+  }
+  throw new Error('Invalid .nam file: missing "architecture" or "weights".');
 }
 
 export async function storeNamModel(
@@ -140,9 +184,38 @@ export async function storeNamModel(
   return { id, name };
 }
 
+async function fetchBundledNamModelJson(bundled: BundledNamModel): Promise<string> {
+  const inFlight = bundledModelLoads.get(bundled.id);
+  if (inFlight) return inFlight;
+
+  const url = `${import.meta.env.BASE_URL}${NAM_MODELS_PATH}${bundled.file}`;
+  const loadPromise = fetch(url)
+    .then(async (response) => {
+      if (!response.ok) {
+        throw new Error(`Failed to fetch bundled NAM model "${bundled.name}" (${response.status}).`);
+      }
+      const json = await response.text();
+      validateNamModelJson(json);
+      modelJsonCache.set(bundled.id, json);
+      return json;
+    })
+    .finally(() => {
+      bundledModelLoads.delete(bundled.id);
+    });
+
+  bundledModelLoads.set(bundled.id, loadPromise);
+  return loadPromise;
+}
+
 export async function getNamModelJson(modelId: string): Promise<string | null> {
   const cached = modelJsonCache.get(modelId);
   if (cached) return cached;
+
+  const bundled = getBundledNamModel(modelId);
+  if (bundled) {
+    return fetchBundledNamModelJson(bundled);
+  }
+
   const stored = await idbGet<string>(MODELS_STORE, modelId);
   if (stored) modelJsonCache.set(modelId, stored);
   return stored;

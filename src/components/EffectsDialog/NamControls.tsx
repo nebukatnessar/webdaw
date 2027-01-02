@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import type { EffectsTarget, NamSettings } from '../../types/daw';
 import { getAudioContext } from '../../audio/engine';
 import {
+  BUNDLED_NAM_MODELS,
+  getBundledNamModel,
   getDefaultNamSettings,
   getNamStatus,
   storeNamIr,
@@ -53,6 +55,29 @@ export default function NamControls({ trackId, target, effectId }: NamControlsPr
   const writeSettings = (newSettings: NamSettings) => {
     setSettings(newSettings);
     updateSettings(newSettings);
+  };
+
+  const handleBundledModelChange = (modelId: string) => {
+    setLocalError(null);
+    if (!modelId) {
+      writeSettings({
+        ...settings,
+        modelId: undefined,
+        modelName: undefined,
+      });
+      return;
+    }
+    const preset = getBundledNamModel(modelId);
+    if (!preset) return;
+    writeSettings({
+      ...settings,
+      enabled: true,
+      modelId: preset.id,
+      modelName: preset.name,
+      // Bundled full-rig captures already include a cabinet; disable any
+      // previous custom IR so the signal isn't double-cabbed.
+      ...(preset.includesCab ? { irEnabled: false, irId: undefined, irName: undefined } : {}),
+    });
   };
 
   const handleModelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -121,6 +146,7 @@ export default function NamControls({ trackId, target, effectId }: NamControlsPr
     });
   };
 
+  const selectedBundledModel = getBundledNamModel(settings.modelId);
   const errorMessage = localError || (status.state === 'error' ? status.error : null);
   const info = status.modelInfo;
 
@@ -141,7 +167,31 @@ export default function NamControls({ trackId, target, effectId }: NamControlsPr
 
       {/* Model loader */}
       <div style={{ marginBottom: '12px', paddingBottom: '10px', borderBottom: '1px solid #333' }}>
-        <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>Amp Model (.nam)</div>
+        <label
+          htmlFor="nam-bundled-model"
+          style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}
+        >
+          Amp Model (.nam)
+        </label>
+        <select
+          id="nam-bundled-model"
+          aria-label="Built-in NAM model"
+          disabled={busy}
+          value={selectedBundledModel ? selectedBundledModel.id : ''}
+          onChange={(e) => handleBundledModelChange(e.target.value)}
+          style={{ width: '100%', padding: '4px', fontSize: '12px', marginBottom: '8px' }}
+        >
+          <option value="">
+            {settings.modelId && !selectedBundledModel
+              ? `Custom: ${settings.modelName ?? 'Loaded file'}`
+              : '— Select built-in amp —'}
+          </option>
+          {BUNDLED_NAM_MODELS.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.name}
+            </option>
+          ))}
+        </select>
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           <input
             ref={modelInputRef}
@@ -170,6 +220,11 @@ export default function NamControls({ trackId, target, effectId }: NamControlsPr
         >
           {settings.modelName ?? 'No model loaded'}
         </div>
+        {selectedBundledModel?.includesCab && (
+          <div style={{ fontSize: '11px', color: '#888', marginTop: '2px' }}>
+            Built-in amp + cab
+          </div>
+        )}
         {status.state === 'loading' && (
           <div style={{ fontSize: '11px', color: '#aaa', marginTop: '4px' }}>Loading model…</div>
         )}

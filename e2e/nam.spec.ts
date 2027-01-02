@@ -89,4 +89,40 @@ test.describe('NAM Player track effect', () => {
     await page.getByRole('button', { name: 'Clear Model' }).click();
     await expect(page.getByLabel('Loaded NAM model')).toHaveText('No model loaded');
   });
+
+  test('serves bundled .nam profiles and loads them via the built-in selector', async ({ page, request }) => {
+    const bundledFiles = [
+      'american-clean.nam',
+      'ac-crunch.nam',
+      'british-2203.nam',
+      'modern-metal.nam',
+      'bass.nam',
+    ];
+    for (const file of bundledFiles) {
+      const res = await request.get(`/nam/models/${file}`);
+      expect(res.status()).toBe(200);
+      const data = await res.json();
+      expect(data.architecture).toBeTruthy();
+    }
+
+    await page.goto('/');
+    await page.getByRole('button', { name: '+ Track' }).click();
+
+    const track1 = page.getByRole('listbox', { name: 'Track list' }).getByRole('option', { name: 'Track Track 1' });
+    await track1.getByRole('button', { name: 'FX' }).click();
+    await page.getByRole('button', { name: '+ Add' }).click();
+    await page.getByRole('menu', { name: 'Available effects' }).getByRole('menuitem', { name: 'NAM' }).click();
+
+    const presetSelect = page.getByLabel('Built-in NAM model');
+    const irToggle = page.getByLabel('Cabinet IR');
+    await expect(irToggle).toBeChecked();
+
+    await presetSelect.selectOption('builtin:british-2203');
+    await expect(page.getByLabel('Loaded NAM model')).toHaveText('British 2203');
+    // Built-in full-rig capture auto-disables the separate cabinet IR to avoid double-cabbing
+    await expect(irToggle).not.toBeChecked();
+    // Model loads cleanly into the NAM WASM worklet
+    await expect(page.getByText(/48000 Hz/)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
 });
